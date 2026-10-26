@@ -555,7 +555,8 @@ jobs:
 
       - name: Stamp build provenance (version + commit)
         # Bake the build's tag/ID and the exact builder commit into the image so
-        # they surface on the boot screen (/etc/issue) and in /etc/wendyos/commit.
+        # they surface on the boot screen (/etc/issue), as os-release BUILD_ID and
+        # in /etc/wendyos/commit.
         # VERSION is the same string the publish step uploads under
         # (pr-<N> | nightly-<ts> | X.Y.Z); COMMIT is the full builder SHA — the PR
         # head on pull_request (the reviewed commit, not the ephemeral merge SHA),
