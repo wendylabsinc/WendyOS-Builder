@@ -474,8 +474,14 @@ Dragonwing and UNO Q images have no SSH server and no login prompt. A
 [development image](#development-image) has both. x86 PCs and VMs include SSH
 by default, and VMs also have a serial console login.
 
-Log in as `wendy` with password `wendy`. Root login is always disabled. For how
-`sudo` works, see [docs/security-sudo.md](docs/security-sudo.md).
+Log in as `wendy`. No default password is shipped: the `wendy` password is
+locked on new images, including debug images. Before using password login,
+provision a unique password through an authenticated Agent host shell. See
+[local credentials](docs/security-local-credentials.md) for provisioning,
+password requirements, and the effect of an A/B update.
+
+Root login is always disabled. For how `sudo` works, see
+[docs/security-sudo.md](docs/security-sudo.md).
 
 ### Updates
 
