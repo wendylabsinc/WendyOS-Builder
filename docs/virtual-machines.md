@@ -71,10 +71,11 @@ Useful options:
 | `--recreate` | Wipe back to a first boot |
 | `--help` | All options |
 
-The `wendy` password is locked on a fresh image, so enroll the VM and set a
-password first. See [local credentials](security-local-credentials.md). Then
-log in as `wendy` on the serial console, or over SSH on the forwarded port the
-script prints (2222 by default). VM images turn on both by default:
+The `wendy` password is locked on a fresh image. See
+[local credentials](security-local-credentials.md) for how one is provisioned.
+After that, log in as `wendy` on the serial console, or over SSH on the
+forwarded port the script prints (2222 by default). VM images turn on both by
+default:
 
 ```bash
 ssh -p 2222 wendy@localhost
