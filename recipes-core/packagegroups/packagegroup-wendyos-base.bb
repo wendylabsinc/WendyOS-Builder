@@ -52,6 +52,7 @@ DATA_PART_PKGS = " \
     wendyos-etc-binds \
     etc-overlay \
     avahi-wendyos-services \
+    wendyos-user-credential \
     "
 RDEPENDS:${PN}:append = " ${@'' if (d.getVar('WENDYOS_OTA') or 'none') == 'none' else d.getVar('DATA_PART_PKGS')}"
 
