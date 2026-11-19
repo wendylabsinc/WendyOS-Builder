@@ -181,10 +181,10 @@ delete those two files first (your edits go with them), then run
 #### Development image
 
 Jetson, Raspberry Pi, Orange Pi, Dragonwing and UNO Q images have no SSH server
-and no login prompt. A development image turns on SSH (`WENDYOS_SSHD`), login
-prompts on the serial console and on a screen, debugging tools
-(`WENDYOS_DEBUG`) and boot messages on the serial console
-(`WENDYOS_DEBUG_UART`).
+and no login prompt. A development image turns on SSH (`WENDYOS_SSHD`), the
+serial console and a screen, which open a root shell without a login
+(`WENDYOS_CONSOLE_AUTOLOGIN`), debugging tools (`WENDYOS_DEBUG`) and boot
+messages on the serial console (`WENDYOS_DEBUG_UART`).
 
 To build one, run the setup script with `--debug` instead of `make setup`.
 It runs from the project folder, so go up one level first:
@@ -212,6 +212,7 @@ To change a setting, add a line to `build/conf/local.conf`, for example
 | `WENDYOS_ENABLE_UART_LOGIN` | `0`; `1` on VMs | Login prompt on the serial console. |
 | `WENDYOS_ENABLE_VT_LOGIN` | `0` | Login prompt on a connected screen. |
 | `WENDYOS_DEBUG` | `0` | Adds debugging tools. |
+| `WENDYOS_CONSOLE_AUTOLOGIN` | `0` | Opens a root shell without a login on the enabled serial console and screen. Debug builds only. See [local credentials](docs/security-local-credentials.md). |
 | `WENDYOS_DEBUG_UART` | `0` | Kernel and boot messages on the serial console. |
 | `WENDYOS_USB_GADGET` | per board | Networking and a serial port over the board's USB device port. |
 | `WENDYOS_USB_NET_MODE` | `link-local` | How the USB network gets addresses: `link-local`, `dhcp-client` or `dhcp-server`. |
