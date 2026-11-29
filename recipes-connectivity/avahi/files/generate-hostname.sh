@@ -111,27 +111,28 @@ set_hostname() {
     local current_hostname
     current_hostname=$(hostname || echo "")
 
-    if [ "${current_hostname}" = "${new_hostname}" ]; then
+    log "Wanted hostname: ${new_hostname}, running hostname: ${current_hostname}, /etc/hostname: $(head -n 1 /etc/hostname 2>/dev/null || echo "missing")"
+
+    if [ "${current_hostname}" = "${new_hostname}" ] \
+        && [ "$(head -n 1 /etc/hostname 2>/dev/null || true)" = "${new_hostname}" ]; then
         log "Hostname already set to ${new_hostname}"
         return 0
     fi
 
     log "Setting hostname to ${new_hostname}"
 
-    # Write directly to /etc/hostname instead of using hostnamectl
-    # Rationale: hostnamectl uses atomic rename() which fails with EBUSY if
-    # /etc/hostname were bind-mounted. Direct write works in all cases.
-    echo "${new_hostname}" > /etc/hostname
-    hostname "${new_hostname}"
+    # The image ships no /etc/hostname, so this script writes the static name
+    # as well as the running name. NetworkManager sends the static name in its
+    # DHCP requests. With the /etc overlay, the write lands in
+    # /data/etc-overlay/etc and is kept across updates.
+    if [ "$(head -n 1 /etc/hostname 2>/dev/null || true)" != "${new_hostname}" ]; then
+        echo "${new_hostname}" > /etc/hostname
+        log "Wrote ${new_hostname} to /etc/hostname"
+    fi
 
-    # Update /etc/hosts (idempotent)
-    if [ -f /etc/hosts ]; then
-        grep -q "${new_hostname}" /etc/hosts 2>/dev/null || {
-            sed -i '/\(wendyos-\|wendyos-\)/d' /etc/hosts 2>/dev/null || true
-            echo "127.0.1.1 ${new_hostname} ${new_hostname}.local" >> /etc/hosts
-        }
-    else
-        echo "127.0.1.1 ${new_hostname} ${new_hostname}.local" > /etc/hosts
+    if [ "${current_hostname}" != "${new_hostname}" ]; then
+        hostname "${new_hostname}"
+        log "Set the running hostname to ${new_hostname}"
     fi
 
     log "Hostname set successfully to ${new_hostname}"
@@ -140,15 +141,37 @@ set_hostname() {
 main() {
     log "Starting WendyOS hostname generation"
 
-    # Allow opt-out
+    local new
+
+    # With the override file, the first line of /etc/hostname is used as
+    # written, with only the spaces around it removed, and no name is
+    # generated. systemd reads /etc/hostname before the /etc overlay is
+    # mounted, so a name kept on /data must be set here. Nothing is written.
     if [ -f /etc/wendyos-hostname-override ]; then
-        log "Hostname override found, skipping automatic generation"
+        log "Hostname override found, using the name in /etc/hostname"
+        new=""
+        if [ -f /etc/hostname ]; then
+            new=$(head -n 1 /etc/hostname | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//') || new=""
+        fi
+        if [ -z "${new}" ]; then
+            log "/etc/hostname is missing or empty, leaving the hostname unchanged"
+            exit 0
+        fi
+        log "Name in /etc/hostname: ${new}"
+        if [ "$(hostname || echo "")" = "${new}" ]; then
+            log "Running hostname already set to ${new}"
+            exit 0
+        fi
+        if hostname "${new}"; then
+            log "Set the running hostname to ${new} from /etc/hostname"
+        else
+            log "hostname refused '${new}', leaving the hostname unchanged"
+        fi
         exit 0
     fi
 
     mkdir -p "${STATE_DIR}"
 
-    local new
     new="$(generate_hostname)"
     set_hostname "${new}"
 

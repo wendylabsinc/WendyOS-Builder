@@ -2,7 +2,10 @@
 Description=WendyOS Hostname Setup
 Wants=wendyos-uuid-generate.service wendyos-device-name-generate.service wendyos-etc-binds.service
 After=wendyos-uuid-generate.service wendyos-device-name-generate.service wendyos-etc-binds.service local-fs.target
-Before=avahi-daemon.service network.target
+# NetworkManager copies the static name into its DHCP requests when it brings
+# a connection up. Set the name before it starts, so the first request already
+# carries the device's name.
+Before=avahi-daemon.service network.target NetworkManager.service
 
 [Service]
 Type=oneshot
