@@ -3,16 +3,13 @@
 # gate.
 #
 # Pulls in the build- and image-side pieces of the merge path:
-#   - systemd's sysext support: what merges an add-on onto /usr.
 #   - wendyos-sysext-apply:     the boot-time service that merges the .raw
 #                               add-ons found on /data.
 #   - wendyos-kernel-devkit:    the out-of-tree build kit, deployed next to
 #                               the image and not installed in it.
-
-# systemd-sysext is off by default in oe-core. Scope to the systemd recipe
-# (:pn-systemd): this inc is required at distro scope, so a bare :append would
-# land on every recipe's PACKAGECONFIG.
-PACKAGECONFIG:append:pn-systemd = " sysext"
+#
+# systemd's sysext support, what merges an add-on onto /usr, is turned on in
+# wendyos.conf, because the /etc overlay needs it too.
 
 # Scope to the product image only (:pn-wendyos-image): this inc is required at
 # distro scope, so a bare :append would also hit the Tegra flashing-helper
