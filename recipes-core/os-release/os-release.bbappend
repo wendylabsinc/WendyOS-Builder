@@ -4,3 +4,8 @@
 SYSEXT_LEVEL = "${WENDYOS_SYSEXT_LEVEL}"
 OS_RELEASE_FIELDS:append = " SYSEXT_LEVEL"
 OS_RELEASE_UNQUOTED_FIELDS:append = " SYSEXT_LEVEL"
+
+# The image ships no /etc/hostname. systemd uses this name as the hostname
+# until the boot script (wendyos-hostname.service) sets the device's own name.
+DEFAULT_HOSTNAME = "wendyos"
+OS_RELEASE_FIELDS:append = " DEFAULT_HOSTNAME"
