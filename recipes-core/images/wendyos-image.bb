@@ -131,6 +131,24 @@ stamp_boot_screen() {
 }
 ROOTFS_POSTPROCESS_COMMAND += "stamp_boot_screen"
 
+# Ship the two markers that tell systemd the image needs no first-boot update.
+# Without them, the first boot of a newly written slot runs ldconfig.service and
+# systemd-update-done, among others. Those write /etc/ld.so.cache and
+# /etc/.updated, and with the /etc overlay those writes are kept on /data, where
+# they hide the caches of every later image. systemd-update-done always writes
+# both markers, so both must ship.
+#
+# systemd skips the update when a marker is not older than /usr. oe-core's
+# reproducible_final_image_task runs after this step, in do_image, and gives
+# every file in the root filesystem the same whole-second date, so both
+# markers get exactly the date of /usr.
+ship_update_markers() {
+    touch ${IMAGE_ROOTFS}${sysconfdir}/.updated
+    touch ${IMAGE_ROOTFS}${localstatedir}/.updated
+}
+
+ROOTFS_POSTPROCESS_COMMAND += "ship_update_markers"
+
 # wendyos-data.service orders itself around two systemd instance units whose
 # names it spells out in full, systemd-fsck@dev-wendyos-data.service and
 # blockdev@dev-wendyos-data.target. Both names are derived from the /data
