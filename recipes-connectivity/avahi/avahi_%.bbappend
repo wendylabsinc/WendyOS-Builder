@@ -7,6 +7,8 @@ SRC_URI += " \
     file://wendyos-hostname.service \
     file://nsswitch.conf.append \
     file://90-wendyos.preset \
+    file://etc-avahi-services.mount \
+    file://wendyos-avahi-services.conf \
     "
 
 # Ensure D-Bus support is enabled for proper service publishing.
@@ -42,9 +44,19 @@ do_install:append() {
         > ${D}${sysconfdir}/avahi/services/wendyos-mdns.service
     chmod 0644 ${D}${sysconfdir}/avahi/services/wendyos-mdns.service
 
+    # The same file again under /usr. At boot it is copied to /run and put
+    # over /etc/avahi/services, so it is never kept on /data by the /etc
+    # overlay. The copy in /etc above stays for builds without /data.
+    install -d ${D}${datadir}/wendyos/avahi-services
+    install -m 0644 ${D}${sysconfdir}/avahi/services/wendyos-mdns.service \
+        ${D}${datadir}/wendyos/avahi-services/
+    install -d ${D}${nonarch_libdir}/tmpfiles.d
+    install -m 0644 ${UNPACKDIR}/wendyos-avahi-services.conf ${D}${nonarch_libdir}/tmpfiles.d/
+
     # Install systemd service for hostname setup
     install -d ${D}${systemd_system_unitdir}
     install -m 0644 ${UNPACKDIR}/wendyos-hostname.service ${D}${systemd_system_unitdir}/
+    install -m 0644 ${UNPACKDIR}/etc-avahi-services.mount ${D}${systemd_system_unitdir}/
 
     # Ensure NSS mDNS is properly configured
     if [ -f "${D}${sysconfdir}/nsswitch.conf" ]
@@ -126,3 +138,19 @@ pkg_postinst:${PN}-wendyos-hostname () {
         systemctl start  wendyos-hostname.service || true
     fi
 }
+
+# --- Sub-package for the avahi service files in /run ---
+# Listed before the other avahi packages, so it gets the /usr copy and the
+# tmpfiles.d file. Only builds with /data install it (packagegroup-wendyos-base).
+PACKAGES:prepend = "${PN}-wendyos-services "
+FILES:${PN}-wendyos-services = " \
+    ${datadir}/wendyos/avahi-services \
+    ${systemd_system_unitdir}/etc-avahi-services.mount \
+    ${nonarch_libdir}/tmpfiles.d/wendyos-avahi-services.conf \
+    "
+RDEPENDS:${PN}-wendyos-services = "avahi-daemon"
+# The avahi recipe sets SYSTEMD_PACKAGES to its own two packages. A package
+# not listed there gets no enable step from systemd.bbclass.
+SYSTEMD_PACKAGES += "${PN}-wendyos-services"
+SYSTEMD_SERVICE:${PN}-wendyos-services = "etc-avahi-services.mount"
+SYSTEMD_AUTO_ENABLE:${PN}-wendyos-services = "enable"
