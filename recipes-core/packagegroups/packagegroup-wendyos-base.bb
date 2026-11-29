@@ -50,6 +50,7 @@ DATA_PART_PKGS = " \
     swapfile-setup \
     wendyos-etc-binds \
     etc-overlay \
+    avahi-wendyos-services \
     "
 RDEPENDS:${PN}:append = " ${@'' if (d.getVar('WENDYOS_OTA') or 'none') == 'none' else d.getVar('DATA_PART_PKGS')}"
 
