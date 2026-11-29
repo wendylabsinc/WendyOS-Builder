@@ -6,7 +6,6 @@ SRC_URI += " \
     file://generate-hostname.sh \
     file://wendyos-hostname.service \
     file://nsswitch.conf.append \
-    file://90-wendyos.preset \
     file://etc-avahi-services.mount \
     file://wendyos-avahi-services.conf \
     "
@@ -37,7 +36,10 @@ do_install:append() {
     install -d ${D}${sbindir}
     install -m 0755 ${UNPACKDIR}/generate-hostname.sh ${D}${sbindir}/
 
-    # Install Avahi service file with platform substitution
+    # Install Avahi service file with platform substitution.
+    # It ends up in avahi-daemon, not the main avahi package. The avahi
+    # recipe puts the whole /etc/avahi/services folder in avahi-daemon,
+    # which comes before the main package in PACKAGES.
     install -d ${D}${sysconfdir}/avahi/services
     sed 's|@WENDYOS_PLATFORM@|${MACHINE}|' \
         ${UNPACKDIR}/wendyos-mdns.service \
@@ -106,38 +108,23 @@ do_install:append() {
         # Set host name
         sed -i 's/^#*host-name=.*/# host-name is set dynamically by wendyos-hostname.service/' "${D}${sysconfdir}/avahi/avahi-daemon.conf"
     fi
-
-    # Systemd preset to auto-enable hostname service by default
-    install -d ${D}${systemd_unitdir}/system-preset
-    install -m 0644 ${UNPACKDIR}/90-wendyos.preset \
-        ${D}${systemd_unitdir}/system-preset/90-wendyos.preset
 }
-
-# --- What remains in the avahi main package (ONLY the .service for mDNS) ---
-FILES:${PN} += " ${sysconfdir}/avahi/services/wendyos-mdns.service "
 
 # --- Sub-package for WendyOS hostname setup ---
 PACKAGES:prepend = "${PN}-wendyos-hostname "
 FILES:${PN}-wendyos-hostname = " \
     ${sbindir}/generate-hostname.sh \
     ${systemd_system_unitdir}/wendyos-hostname.service \
-    ${systemd_unitdir}/system-preset/90-wendyos.preset \
     "
 
 RDEPENDS:${PN}-wendyos-hostname = "bash iproute2 systemd avahi-daemon"
 # generate-hostname.sh sources the shared lib shipped by wendyos-identity.
 RDEPENDS:${PN}-wendyos-hostname += "wendyos-identity"
+# The avahi recipe sets SYSTEMD_PACKAGES to its own two packages.
+# systemd.bbclass enables units only for packages listed there.
+SYSTEMD_PACKAGES += "${PN}-wendyos-hostname"
 SYSTEMD_SERVICE:${PN}-wendyos-hostname = "wendyos-hostname.service"
 SYSTEMD_AUTO_ENABLE:${PN}-wendyos-hostname = "enable"
-
-# Postinstall hook: safety net in case preset doesn't run at image build time
-pkg_postinst:${PN}-wendyos-hostname () {
-    if [ -z "$D" ]
-    then
-        systemctl enable wendyos-hostname.service || true
-        systemctl start  wendyos-hostname.service || true
-    fi
-}
 
 # --- Sub-package for the avahi service files in /run ---
 # Listed before the other avahi packages, so it gets the /usr copy and the
@@ -149,8 +136,7 @@ FILES:${PN}-wendyos-services = " \
     ${nonarch_libdir}/tmpfiles.d/wendyos-avahi-services.conf \
     "
 RDEPENDS:${PN}-wendyos-services = "avahi-daemon"
-# The avahi recipe sets SYSTEMD_PACKAGES to its own two packages. A package
-# not listed there gets no enable step from systemd.bbclass.
+# Listed in SYSTEMD_PACKAGES for the same reason as the hostname package.
 SYSTEMD_PACKAGES += "${PN}-wendyos-services"
 SYSTEMD_SERVICE:${PN}-wendyos-services = "etc-avahi-services.mount"
 SYSTEMD_AUTO_ENABLE:${PN}-wendyos-services = "enable"
