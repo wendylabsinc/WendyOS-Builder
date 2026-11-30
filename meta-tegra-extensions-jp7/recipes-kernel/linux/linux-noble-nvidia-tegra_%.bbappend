@@ -18,6 +18,7 @@ SRC_URI += " \
     file://usb-gadget.cfg \
     file://usb-gadget-builtin.cfg \
     file://usb-serial.cfg \
+    file://can-usb.cfg \
     file://mesh-tproxy.cfg \
     file://0001-crypto-scatterwalk-Backport-memcpy_sglist.patch \
     file://0002-crypto-algif_aead-use-memcpy_sglist-instead-of-null-skcipher.patch \
