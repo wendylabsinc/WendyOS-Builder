@@ -91,6 +91,20 @@ jobs:
           fetch-depth: 0
           ref: ${{ inputs.version }}
 
+      # Outside a pull request this run publishes where devices look, so it may
+      # build only reviewed code: the checkout above (inputs.version when set)
+      # and the run's own commit, which drivers.yml builds, must both be on main.
+      # A branch that edits this file can drop the step; see .github/CI_SECURITY.md.
+      - name: Require a commit on main
+        if: github.event_name != 'pull_request'
+        run: |
+          for commit in "$(git rev-parse HEAD)" "$GITHUB_SHA"; do
+            if ! git merge-base --is-ancestor "$commit" origin/main; then
+              echo "::error::Commit $commit is not on main, so this run may not publish nightlies, releases or driver add-ons. To build a branch, open a pull request: its images go to the isolated pr/<N>/ prefix and install with 'wendy os install --pr <N>'."
+              exit 1
+            fi
+          done
+
       # No OS rebuild can change an add-on built against a published devkit.
       # 'os' is '**' minus the driver paths, so a PR touching both still builds.
       - id: filter
@@ -805,11 +819,15 @@ jobs:
           # failed build replace the artifact from the earlier attempt.
           overwrite: true
 
+      # A pull request gets its own cloud identity, which can write only under
+      # pr/; every other event keeps the release one. Migration aid: the last
+      # '|| secrets.GCP_...' falls back to the release identity until the
+      # GCP_PR_* secrets exist. Remove it then (see .github/CI_SECURITY.md).
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
         with:
-          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          workload_identity_provider: ${{ github.event_name != 'pull_request' && secrets.GCP_WORKLOAD_IDENTITY_PROVIDER || secrets.GCP_PR_WORKLOAD_IDENTITY_PROVIDER || secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ github.event_name != 'pull_request' && secrets.GCP_SERVICE_ACCOUNT || secrets.GCP_PR_SERVICE_ACCOUNT || secrets.GCP_SERVICE_ACCOUNT }}
 
       - name: Set up Cloud SDK
         uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2.2.1
@@ -1393,11 +1411,12 @@ jobs:
       id-token: write
     runs-on: [runs-on, family=c7i-flex.xlarge, spot=false, "run-id=${{ github.run_id }}-publish-pr"]
     steps:
+      # The PR identity; the fallback goes once the GCP_PR_* secrets exist.
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
         with:
-          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          workload_identity_provider: ${{ secrets.GCP_PR_WORKLOAD_IDENTITY_PROVIDER || secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_PR_SERVICE_ACCOUNT || secrets.GCP_SERVICE_ACCOUNT }}
 
       - name: Set up Cloud SDK
         uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2.2.1
@@ -1480,9 +1499,12 @@ jobs:
       # Passed explicitly: an input the call omits resolves to this run's own
       # dispatch value, not to blank.
       device: ${{ inputs.device }}
+    # The called workflow sees only these two, so a pull request's add-ons are
+    # published with the PR identity, as in the build job. The last
+    # '|| secrets.GCP_...' goes once the GCP_PR_* secrets exist.
     secrets:
-      GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-      GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ github.event_name != 'pull_request' && secrets.GCP_WORKLOAD_IDENTITY_PROVIDER || secrets.GCP_PR_WORKLOAD_IDENTITY_PROVIDER || secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      GCP_SERVICE_ACCOUNT: ${{ github.event_name != 'pull_request' && secrets.GCP_SERVICE_ACCOUNT || secrets.GCP_PR_SERVICE_ACCOUNT || secrets.GCP_SERVICE_ACCOUNT }}
 
   # Advancing "latest" is what actually offers a version to a device, so it runs
   # only once the add-ons for that version are published. Until then the build is
