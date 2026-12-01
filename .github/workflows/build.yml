@@ -1118,6 +1118,62 @@ jobs:
             echo "::endgroup::"
           done
 
+      # Code signing: every published file gets <file>.mldsa.p7s and
+      # <file>.ecdsa.p7s next to it in the bucket. The signing service trusts
+      # main and MAJOR.MINOR.PATCH tag runs of this workflow, and picks its
+      # nightly or release rule from the token's ref. A dispatch with a
+      # 'version' input builds other code under that trusted ref, so a job that
+      # did not build the run's own commit publishes unsigned, as it did before
+      # signing existed. Signing runs before the manifest entry is handed to
+      # publish, so a failed signature keeps this device out of the manifests.
+      - name: Decide whether to sign
+        id: codesign
+        run: |
+          set -euo pipefail
+          HEAD_SHA=$(git -C "$GITHUB_WORKSPACE/wendyos" rev-parse HEAD)
+          if [[ "$GITHUB_REF" != "refs/heads/main" && ! "$GITHUB_REF" =~ ^refs/tags/[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Not signing: $GITHUB_REF is not main or a release tag."
+            echo "sign=false" >> "$GITHUB_OUTPUT"
+          elif [[ "$HEAD_SHA" != "$GITHUB_SHA" ]]; then
+            echo "::warning::Not signing: built $HEAD_SHA, not this run's commit $GITHUB_SHA."
+            echo "sign=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "sign=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Fetched right before use: the token is short-lived.
+      - name: Get code-signing token
+        id: codesign-token
+        if: steps.codesign.outputs.sign == 'true'
+        uses: actions/github-script@v9
+        with:
+          script: core.setOutput('token', await core.getIDToken('pki.wendy.dev'))
+
+      - name: Sign published files
+        if: steps.codesign.outputs.sign == 'true'
+        env:
+          CODESIGN_TOKEN: ${{ steps.codesign-token.outputs.token }}
+          DEVICE: ${{ matrix.device }}
+          MAP: ${{ steps.vars.outputs.map }}
+        run: |
+          set -euo pipefail
+          for variant in $MAP; do
+            IFS='|' read -r STORAGE board MACHINE <<< "$variant"
+            "$GITHUB_WORKSPACE/wendyos/scripts/codesign.sh" "$RUNNER_TEMP/codesign" \
+              "$GITHUB_WORKSPACE/manifest-entry-${DEVICE}-${STORAGE}.json" \
+              "$GITHUB_WORKSPACE/build/tmp/deploy/images/${MACHINE}" \
+              "$GITHUB_WORKSPACE/flashpack-out/${MACHINE}-${STORAGE}"
+          done
+
+      - name: Upload signatures next to the published files
+        if: steps.codesign.outputs.sign == 'true'
+        uses: google-github-actions/upload-cloud-storage@v3
+        with:
+          path: ${{ runner.temp }}/codesign
+          destination: wendyos-images-public
+          parent: false
+          gzip: false
+
       - name: Upload manifest entry artifact
         # Runs on PRs too: publish-pr (a separate job) consumes these
         # PR-stamped manifest-entry artifacts to write pr/<N>/ manifests.

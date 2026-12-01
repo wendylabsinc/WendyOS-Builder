@@ -45,6 +45,7 @@ make flash-to-external  # Raspberry Pi / x86; Jetson: see Install on a Jetson
     - [Writing a local build](#writing-a-local-build)
     - [Low-level alternative: Flashing with initrd-flash (USB Recovery Mode)](#low-level-alternative-flashing-with-initrd-flash-usb-recovery-mode)
   - [Available Images](#available-images)
+    - [Checking a downloaded image's signatures](#checking-a-downloaded-images-signatures)
 - [USB Gadget Networking](#usb-gadget-networking)
 - [Mender OTA Updates](#mender-ota-updates)
   - [Partition Layout](#partition-layout)
@@ -642,6 +643,45 @@ The build produces multiple image formats:
 - `dataimg` - Data partition image
 - `wic` / `wic.bmap` - Disk image and block map for Raspberry Pi and generic x86_64 targets
 - `ext4` - Raw rootfs (for debugging)
+
+#### Checking a downloaded image's signatures
+
+Nightly and release builds sign every file they publish to the image bucket
+(install images, bmaps, flash packages, `.wendy` update bundles, SBOM archives
+and kernel devkits). PR builds are not signed. Next to each `<file>` are two
+detached CMS signatures over the file's SHA-384:
+
+- `<file>.ecdsa.p7s`: ECDSA P-384
+- `<file>.mldsa.p7s`: ML-DSA-65 (post-quantum)
+
+Nothing checks them automatically yet. To check one by hand:
+
+```bash
+BASE=https://storage.googleapis.com/wendyos-images-public
+F=images/<device>/<version>/<file>    # the path from the device manifest
+f=$(basename "$F")
+curl -fLO "$BASE/$F" -fLO "$BASE/$F.ecdsa.p7s" -fLO "$BASE/$F.mldsa.p7s"
+
+# The signature carries the signing certificate and its chain.
+openssl pkcs7 -inform DER -in "$f.ecdsa.p7s" -print_certs -noout
+
+# ECDSA leg (OpenSSL 3.x). ca.pem: the issuing CA certificate you trust.
+openssl cms -verify -binary -inform DER -in "$f.ecdsa.p7s" -content "$f" \
+  -CAfile ca.pem -partial_chain -purpose codesign -no_check_time -out /dev/null
+
+# ML-DSA leg (OpenSSL 4.1). This signature is over the SHA-384 digest, not
+# the file, so the digest is passed as the content.
+openssl dgst -sha384 -binary "$f" > "$f.sha384"
+openssl cms -verify -binary -inform DER -in "$f.mldsa.p7s" -content "$f.sha384" \
+  -CAfile mldsa-ca.pem -partial_chain -purpose codesign -no_check_time -out /dev/null
+```
+
+Each prints `CMS Verification successful`. Trust comes from the CA
+certificate passed with `-CAfile`, not from the certificates inside the
+signature: compare its SHA-256 fingerprint (`openssl x509 -in ca.pem -noout
+-fingerprint -sha256`) with one obtained from Wendy Labs before relying on it.
+The signing certificates are short-lived, hence `-no_check_time`. On an
+OpenSSL without the `codesign` purpose, use `-purpose any`.
 
 ## USB Gadget Networking
 

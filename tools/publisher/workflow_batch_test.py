@@ -169,6 +169,37 @@ with (Path(os.environ["TEST_ROOT"]) / "calls.jsonl").open("a") as f:
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(calls, [])
 
+    def test_signs_only_the_runs_own_commit_on_main_or_release_tags(self):
+        checkout = self.root / "wendyos"  # created by setUp
+        git = ["git", "-C", str(checkout), "-c", "user.name=t", "-c", "user.email=t@test.invalid",
+               "-c", "commit.gpgsign=false"]
+        subprocess.run(git + ["init", "-q"], check=True)
+        subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "built"], check=True)
+        built = subprocess.run(git + ["rev-parse", "HEAD"], check=True,
+                               capture_output=True, text=True).stdout.strip()
+        other = "0" * 40
+        cases = [
+            ("refs/heads/main", built, "true"),
+            ("refs/tags/1.2.3", built, "true"),
+            # A dispatch whose 'version' input checked out other code.
+            ("refs/heads/main", other, "false"),
+            ("refs/tags/1.2.3", other, "false"),
+            ("refs/pull/7/merge", built, "false"),
+            ("refs/heads/lab/x", built, "false"),
+            ("refs/tags/v1.2.3", built, "false"),
+            ("refs/tags/nightly-20261201", built, "false"),
+        ]
+        for ref, sha, expected in cases:
+            with self.subTest(ref=ref, sha=sha):
+                output = self.root / "output"
+                output.write_text("")
+                result = subprocess.run(["bash", "-c", step_script("Decide whether to sign")],
+                                        env=dict(self.env, GITHUB_REF=ref, GITHUB_SHA=sha,
+                                                 GITHUB_OUTPUT=str(output)),
+                                        text=True, capture_output=True, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output.read_text(), f"sign={expected}\n")
+
 
 if __name__ == "__main__":
     unittest.main()
