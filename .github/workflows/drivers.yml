@@ -71,8 +71,14 @@ jobs:
       - name: Require a commit on main
         if: github.event_name != 'pull_request'
         run: |
+          # Later jobs check the version input out again, so it must not be able to move.
+          if [[ -n "${VERSION:-}" && ! "$VERSION" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The version input must be the full SHA of a commit on main: a branch or tag can move after this check."
+            exit 1
+          fi
+          # The full ref name: a tag pushed as origin/main would win over the short one.
           for commit in "$(git rev-parse HEAD)" "$GITHUB_SHA"; do
-            if ! git merge-base --is-ancestor "$commit" origin/main; then
+            if ! git merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
               echo "::error::Commit $commit is not on main, so this run may not publish nightlies, releases or driver add-ons. To build a branch, open a pull request: its images go to the isolated pr/<N>/ prefix and install with 'wendy os install --pr <N>'."
               exit 1
             fi
