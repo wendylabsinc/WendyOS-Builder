@@ -9,8 +9,14 @@ ConditionPathExists=/etc/nvidia-container-runtime/host-files-for-container.d/l4t
 Type=oneshot
 # Wait a bit for device nodes to appear
 ExecStartPre=/bin/sleep 2
-# Create directory if needed
-ExecStartPre=/bin/mkdir -p /etc/cdi
+# The spec is made again at every boot, so it goes in /run/cdi, not /etc/cdi.
+# The CDI library reads fixed specs from /etc/cdi and generated specs from
+# /var/run/cdi (DefaultStaticDir and DefaultDynamicDir in pkg/cdi/spec-dirs.go,
+# tags.cncf.io/container-device-interface v1.1.0). /var/run is a link to /run
+# on our images. The agent reads /var/run/cdi/nvidia.yaml first, then
+# /etc/cdi/nvidia.yaml (go/internal/agent/cdi/manager.go in wendy-agent).
+# Keeping the spec out of /etc also keeps it off the /etc overlay on /data.
+ExecStartPre=/bin/mkdir -p /run/cdi
 # Generate CDI spec using CSV mode with explicit CSV file list
 # Includes: devices.csv (meta-tegra), drivers.csv (meta-tegra), l4t.csv (ours),
 #           devices-wendyos.csv (sysfs entries)
@@ -21,7 +27,7 @@ ExecStartPre=/bin/mkdir -p /etc/cdi
 # the runtime's config.toml, which cdi generate does not read. Without the flag,
 # those files never reach a container.
 ExecStart=/bin/sh -c '\
-    ARGS="--mode=csv --output=/etc/cdi/nvidia.yaml"; \
+    ARGS="--mode=csv --output=/run/cdi/nvidia.yaml"; \
     ARGS="$ARGS --csv.file=/etc/nvidia-container-runtime/host-files-for-container.d/devices.csv"; \
     ARGS="$ARGS --csv.file=/etc/nvidia-container-runtime/host-files-for-container.d/drivers.csv"; \
     ARGS="$ARGS --csv.file=/etc/nvidia-container-runtime/host-files-for-container.d/l4t.csv"; \
