@@ -47,12 +47,20 @@ setup_nvidia() {
         || log "create-device-nodes reported an error"
     nvidia-smi >/dev/null 2>&1 || log "nvidia-smi probe failed (per-GPU nodes may be missing)"
 
-    install -d -m 0755 /etc/cdi
-    if nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml; then
-        chmod 0644 /etc/cdi/nvidia.yaml
-        log "generated /etc/cdi/nvidia.yaml"
+    # The spec is made again at every boot, so it goes in /run/cdi, not
+    # /etc/cdi. The CDI library reads fixed specs from /etc/cdi and generated
+    # specs from /var/run/cdi (DefaultStaticDir and DefaultDynamicDir in
+    # pkg/cdi/spec-dirs.go, tags.cncf.io/container-device-interface v1.1.0).
+    # /var/run is a link to /run on our images. The agent reads
+    # /var/run/cdi/nvidia.yaml first, then /etc/cdi/nvidia.yaml
+    # (go/internal/agent/cdi/manager.go in wendy-agent). Keeping the spec out
+    # of /etc also keeps it off the /etc overlay on /data.
+    install -d -m 0755 /run/cdi
+    if nvidia-ctk cdi generate --output=/run/cdi/nvidia.yaml; then
+        chmod 0644 /run/cdi/nvidia.yaml
+        log "generated /run/cdi/nvidia.yaml"
     else
-        log "failed to generate /etc/cdi/nvidia.yaml"
+        log "failed to generate /run/cdi/nvidia.yaml"
         return 1
     fi
 
