@@ -6,6 +6,13 @@
 #
 # Installed on every build with /data (packagegroup-wendyos-base). Needs
 # systemd's sysext option, turned on in wendyos.conf.
+#
+# Relies on PAM ("pam" in DISTRO_FEATURES). Without PAM, shadow's passwd opens
+# /etc/passwd for writing as well as /etc/shadow.
+# The overlay copies a file to /data as soon as it is opened for writing.
+# So it keeps a full copy of /etc/passwd on /data.
+# That copy hides every later image change to /etc/passwd, for example a new
+# system user. With PAM, a plain passwd writes only /etc/shadow.
 SUMMARY = "Writable /etc overlay kept on /data, using systemd-confext"
 DESCRIPTION = "Drop-in and data files that make systemd-confext lay a writable \
 overlay over /etc. Writes land in /data/etc-overlay/etc, so changes such as a \
