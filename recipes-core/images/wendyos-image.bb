@@ -36,9 +36,11 @@ IMAGE_FEATURES += "${@oe.utils.ifelse(d.getVar('WENDYOS_DEBUG') == '1', d.getVar
 # getty is disabled by default and each console type is separately opt-in. A
 # login prompt does not open root: root stays locked (root:*: on every image via
 # zap_empty_root_password), and wendy has no password until one is set on the
-# device. Only WENDYOS_CONSOLE_AUTOLOGIN = "1" opens a root shell on these
-# consoles (enable_console_autologin below). bootstrap.sh --debug and the CI PR
-# profile turn both logins on; nightly and release builds keep both off.
+# device. A local debug build is the exception: wendy has the password "wendy"
+# there (wendyos-user). Only WENDYOS_CONSOLE_AUTOLOGIN = "1" opens a root shell
+# on these consoles (enable_console_autologin below). bootstrap.sh --debug and
+# the CI PR profile turn both logins on; nightly and release builds keep both
+# off.
 #
 #   getty@ + autovt@ (+ logind auto-VTs)       -> monitor/keyboard VT login
 #                                                 WENDYOS_ENABLE_VT_LOGIN (default 0)
@@ -115,8 +117,9 @@ ROOTFS_POSTPROCESS_COMMAND += "${@oe.utils.ifelse(d.getVar('WENDYOS_ENABLE_VT_LO
 ROOTFS_POSTPROCESS_COMMAND += "${@oe.utils.ifelse(d.getVar('WENDYOS_ENABLE_UART_LOGIN') == '1', '', 'disable_uart_login')}"
 ROOTFS_POSTPROCESS_COMMAND += "${@oe.utils.ifelse(d.getVar('WENDYOS_CONSOLE_GETTY_KNOB') == '1', '', 'disable_console_getty')}"
 
-# Debug builds only: every getty imports agetty.*, so the consoles open a root
-# shell with no login. It is the way in when the agent or network is down.
+# CI pull-request builds only: every getty imports agetty.*, so the consoles
+# open a root shell with no login. It is the way in when the agent or network is
+# down.
 enable_console_autologin() {
     install -d ${IMAGE_ROOTFS}${nonarch_libdir}/credstore
     printf 'root' > ${IMAGE_ROOTFS}${nonarch_libdir}/credstore/agetty.autologin
@@ -124,12 +127,13 @@ enable_console_autologin() {
 }
 
 # WENDYOS_DEBUG alone is not enough: CI also sets it on every nightly build.
+# Local debug builds are refused too: they get the password "wendy" instead.
 python () {
     if d.getVar('WENDYOS_CONSOLE_AUTOLOGIN') != '1':
         return
     kind = d.getVar('WENDYOS_BUILD_KIND')
-    if d.getVar('WENDYOS_DEBUG') != '1' or kind not in ('pr', 'local'):
-        bb.fatal('WENDYOS_CONSOLE_AUTOLOGIN = "1" is for debug builds only: it needs WENDYOS_DEBUG = "1" and WENDYOS_BUILD_KIND "pr" or "local" (got %r)' % kind)
+    if d.getVar('WENDYOS_DEBUG') != '1' or kind != 'pr':
+        bb.fatal('WENDYOS_CONSOLE_AUTOLOGIN = "1" is for CI pull-request builds only: it needs WENDYOS_DEBUG = "1" and WENDYOS_BUILD_KIND "pr" (got %r)' % kind)
     if d.getVar('WENDYOS_ENABLE_UART_LOGIN') != '1' and d.getVar('WENDYOS_ENABLE_VT_LOGIN') != '1':
         bb.fatal('WENDYOS_CONSOLE_AUTOLOGIN = "1" needs WENDYOS_ENABLE_UART_LOGIN or WENDYOS_ENABLE_VT_LOGIN = "1"')
 }
