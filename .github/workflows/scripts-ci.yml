@@ -121,6 +121,9 @@ on:
       - 'tests/uno-q-mcu/**'
       - 'scripts/root_disk_boot_link_test.py'
       - 'scripts/uart_login_gate_test.py'
+      # Any conf file can set a per-board sshd default.
+      - 'scripts/sshd_default_test.py'
+      - 'conf/**'
       - 'recipes-core/base-files/files/rpi-wendy*-fstab'
       - 'meta-rpi-extensions/recipes-core/images/wendyos-image.bbappend'
       # No *.sh filter: data-recovery-key is a command and carries no extension.
@@ -258,6 +261,9 @@ on:
       - 'tests/uno-q-mcu/**'
       - 'scripts/root_disk_boot_link_test.py'
       - 'scripts/uart_login_gate_test.py'
+      # Any conf file can set a per-board sshd default.
+      - 'scripts/sshd_default_test.py'
+      - 'conf/**'
       - 'recipes-core/base-files/files/rpi-wendy*-fstab'
       - 'meta-rpi-extensions/recipes-core/images/wendyos-image.bbappend'
       # No *.sh filter: data-recovery-key is a command and carries no extension.
@@ -469,6 +475,9 @@ jobs:
 
       - name: Check that UART login off leaves no serial getty
         run: python3 -m unittest scripts/uart_login_gate_test.py -v
+
+      - name: Check that no board turns sshd on by default
+        run: python3 -m unittest scripts/sshd_default_test.py -v
 
       # The initramfs root lookup runs as PID 1: a mistake there is a unit that never boots.
       - name: Check Jetson initramfs root-disk lookup
