@@ -149,6 +149,102 @@ ship_update_markers() {
 
 ROOTFS_POSTPROCESS_COMMAND += "ship_update_markers"
 
+# Write every user, group and membership of the image to users.conf, in
+# sysusers.d format. The /etc overlay's 10-data.conf runs systemd-sysusers with
+# this file at boot, so the path must match. Keep it out of the sysusers.d
+# folders: there its lines would conflict with the packages' own lines for the
+# same names. One line systemd-sysusers rejects makes it reject the whole file,
+# so check every value here.
+python write_image_users () {
+    import glob
+    import os
+    import re
+
+    rootfs = d.getVar('IMAGE_ROOTFS')
+    dropin = rootfs + d.getVar('systemd_system_unitdir') + '/systemd-confext.service.d/10-data.conf'
+    if not os.path.exists(dropin):
+        bb.note('write_image_users: no %s, so no /etc overlay and no users.conf' % dropin)
+        return
+
+    def fail(path, n, line, why):
+        bb.fatal('write_image_users: line %d of %s: %s: %r' % (n, path, why, line))
+
+    def read_table(path, nfields):
+        rows = []
+        with open(path) as f:
+            for n, line in enumerate(f, 1):
+                line = line.rstrip('\n')
+                if not line:
+                    continue
+                fields = line.split(':')
+                if len(fields) != nfields:
+                    fail(path, n, line, 'wrong number of fields')
+                if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]{0,30}', fields[0]):
+                    fail(path, n, line, 'systemd-sysusers does not accept this name')
+                if not fields[2].isdigit() or (nfields == 7 and not fields[3].isdigit()):
+                    fail(path, n, line, 'the user or group number is not a number')
+                rows.append((n, line, fields))
+        return rows
+
+    # systemd-sysusers expands % specifiers in every field.
+    def quote_gecos(path, n, line, s):
+        if not s:
+            return '-'
+        if re.search(r'[\x00-\x1f\x7f]', s):
+            fail(path, n, line, 'control character in the comment field')
+        return '"%s"' % s.replace('\\', '\\\\').replace('"', '\\"').replace('%', '%%')
+
+    def check_path(path, n, line, s):
+        if not s:
+            return '-'
+        if not re.fullmatch(r'/[^\s"\'\\\x00-\x1f\x7f]*', s) or '..' in s.split('/'):
+            fail(path, n, line, 'systemd-sysusers does not accept the home folder or shell %r' % s)
+        return s.replace('%', '%%')
+
+    # Keep the packages' choice to lock an account.
+    locked = set()
+    for conf in sorted(glob.glob(rootfs + d.getVar('nonarch_libdir') + '/sysusers.d/*.conf')):
+        with open(conf) as f:
+            for line in f:
+                words = line.split()
+                if len(words) >= 2 and words[0] == 'u!':
+                    locked.add(words[1])
+
+    group_path = rootfs + '/etc/group'
+    passwd_path = rootfs + '/etc/passwd'
+    groups = read_table(group_path, 4)
+    users = read_table(passwd_path, 7)
+    user_names = set(fields[0] for n, line, fields in users)
+
+    out = []
+    for n, line, fields in groups:
+        out.append('g %s %s' % (fields[0], fields[2]))
+    for n, line, fields in users:
+        name, _, uid, gid, gecos, home, shell = fields
+        out.append('%s %s %s:%s %s %s %s' % (
+            'u!' if name in locked else 'u', name, uid, gid,
+            quote_gecos(passwd_path, n, line, gecos),
+            check_path(passwd_path, n, line, home),
+            check_path(passwd_path, n, line, shell)))
+    for n, line, fields in groups:
+        for member in filter(None, fields[3].split(',')):
+            # systemd-sysusers would create a missing member with a number of
+            # its own choice. The image has no such user, so neither should
+            # the device.
+            if member not in user_names:
+                bb.warn('write_image_users: group %s lists %s, which is not a user in %s; leaving it out' % (fields[0], member, passwd_path))
+                continue
+            out.append('m %s %s' % (member, fields[0]))
+
+    dest = rootfs + d.getVar('nonarch_libdir') + '/wendyos/users.conf'
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    with open(dest, 'w') as f:
+        f.write('\n'.join(out) + '\n')
+    os.chmod(dest, 0o644)
+}
+
+ROOTFS_POSTPROCESS_COMMAND += "write_image_users"
+
 # wendyos-data.service orders itself around two systemd instance units whose
 # names it spells out in full, systemd-fsck@dev-wendyos-data.service and
 # blockdev@dev-wendyos-data.target. Both names are derived from the /data
