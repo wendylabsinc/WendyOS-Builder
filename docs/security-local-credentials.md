@@ -49,57 +49,30 @@ through `common-password`.
 
 ## Updates and recovery
 
-The shipped image owns `/etc/shadow`, so a newly installed A/B root filesystem
-starts with the locked entry. What the device owns in the `wendy` entry is
-therefore also kept on `/data`, in `/data/etc/wendyos-credential/wendy`,
-readable by root only: the password, the day it was last changed, and the
-account expiry. A watcher checks `/etc/shadow` every two seconds and saves any
-change, retrying a save that fails; the entry is also saved at boot and at a
-clean shutdown, and it is restored at boot before any login path is open. A
-provisioned password, a lock set with `passwd -l`, and an account expiry
-therefore survive an update. After an OS update the Agent restarts the device
-without a clean shutdown, so a change made in the last few seconds before that
-restart, or one that could not be saved yet, does not reach the new slot: it is
-saved only if the slot it was made on boots again before another slot saves.
-The password aging limits are not kept: they stay those of the installed image.
+On every board with A/B updates, `/etc` is a writable overlay, and every change
+to it is kept on `/data`, in `/data/etc-overlay/etc`. Both slots use the same
+folder. A password set with `passwd`, a lock set with `passwd -l`, and an
+account expiry therefore survive updates, rollbacks and slot switches. The
+device keeps its whole `wendy` entry, so password aging limits that a later
+image sets for `wendy` do not reach the device.
 
-Every write of the saved entry carries a new random token, and each slot
-records its own entry and the token from its last save or restore. At boot:
+When `/data` is not mounted, no overlay is laid and the slot uses the image's
+own `/etc`. `wendy` then has no password. This is a recovery case: a debug
+image still opens a root shell on its console (see "Debug builds"), and a
+release image is reflashed. A password set during such a boot goes into the
+slot's own `/etc` and is hidden again once `/data` is mounted. The same holds
+for a boot after the one-time conversion to an encrypted `/data` when the
+saved `/data` content could not be put back. The next boot tries again.
 
-- A new slot, or a slot whose recorded token differs from the saved one,
-  takes the saved entry. Another slot saved since, and that slot was booted
-  later, so its entry is the newer one.
-- A slot whose recorded token still matches keeps its own entry. A change it
-  never managed to save, for example because power was cut, is saved then.
-- A slot that saved before but finds the saved entry missing, unreadable or
-  unusable removes its own password. That happens when another slot could not
-  save a change, so this slot's entry may be the older one. Its account expiry
-  stays as it is: an expiry that could not be saved is lost. If even removing
-  the password fails, the slot keeps it for that boot.
+The conversion to an encrypted `/data` carries the overlay's folder across, so
+the password is kept. Any other wipe of `/data` removes it, and the device must
+be provisioned again. A reinstall that keeps `/data` keeps the password. Agent
+enrollment is stored under `/var/lib/wendy`, which is mounted from
+`/data/wendy` for A/B updates. Verify authenticated Agent access before and
+after the update.
 
-The account is disabled while the saved entry is applied; if a later step
-fails, it stays disabled for that boot. If even disabling it fails, the slot
-keeps its own entry for that boot. Either way the next boot tries again.
-
-The old shared password, an empty password and a hash the account tools would
-reject are never saved or restored: the saved entry then has no password. A
-save that fails, for example for lack of space, replaces the saved entry with
-an empty marker only that slot records. Until another slot saves or fails to
-save, that slot keeps its own entry and saves it at its next attempt (the next
-account change, boot or shutdown); every other slot that saved before starts
-without a password. If `/data` cannot be written at all, not even to replace
-the entry, other slots receive the older entry.
-
-Any wipe of `/data` removes the saved entry, including the one-time conversion
-to an encrypted `/data`: its snapshot of `/data` may miss the latest save, so
-the entry is not carried across. Slots that saved before then start without a
-password and must be provisioned again. A reinstall that keeps `/data` keeps
-the password. Agent enrollment is stored under `/var/lib/wendy`, which is
-mounted from `/data/wendy` for A/B updates. Verify authenticated Agent access
-before and after the update.
-
-This change does not rewrite credentials on a running device, and an image
-from before it does not restore the saved entry. The slot that holds the
+This change does not rewrite credentials on a running device. An image from
+before it has no overlay and uses its own `/etc`. The slot that holds the
 previous image keeps the legacy shared password until it is overwritten, and a
 rollback boots it again. After the first update to a locked image, apply one
 more update to overwrite that slot, and validate the recovery process. Systems
@@ -128,8 +101,7 @@ release (`WENDYOS_BUILD_KIND`). Never deploy an image built with it.
 This addresses the shared source credential associated with GPOS
 V-203625, V-203627, V-203634, and V-203676. Password quality is enforced on
 PAM password changes; privileged raw hash writes such as `usermod -p` or
-`chpasswd -e` bypass PAM and are not approved provisioning paths. The boot-time
-restore writes back an entry the device already held; it sets no new password.
+`chpasswd -e` bypass PAM and are not approved provisioning paths.
 
 Record the exact image and Agent release, resolved packages and PAM files,
 locked initial account state, rejected weak passwords, accepted unique

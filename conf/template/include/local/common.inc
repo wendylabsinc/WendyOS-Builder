@@ -79,7 +79,9 @@ WENDYOS_SSHD ??= "0"
 # both off. Otherwise enable either one in local.conf or board config.
 # UART/serial = serial-getty@ + console-getty on serial-console boards;
 # VT = getty@ + autovt@ (+ console-getty on x86, where /dev/console is tty0).
-# Root is never opened — log in as the wendy user (sudo asks for its password).
+# The login prompt does not open root: root is locked, and wendy has no password
+# until one is set on the device. Only WENDYOS_CONSOLE_AUTOLOGIN below opens a
+# root shell.
 WENDYOS_ENABLE_UART_LOGIN ??= "0"
 WENDYOS_ENABLE_VT_LOGIN ??= "0"
 
