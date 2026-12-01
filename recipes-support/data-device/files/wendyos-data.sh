@@ -109,7 +109,9 @@ BACKUP_SUM_NAME=.backup-sha256
 # /config is also writable by anyone holding the disk, and the restore unpacks
 # as root into the unlocked /data. So the conversion writes the archive's
 # SHA-256 into the new volume ($BACKUP_SUM_NAME, see record_backup_sum), and on
-# an encrypted /data the restore takes only the archive that matches it.
+# an encrypted /data the restore takes only the archive that matches it. Only
+# an archive holding nothing but the paths below gets that checksum
+# (archive_holds_only_identity).
 PRESERVE_ITEMS="\
 etc/wendyos/device-uuid \
 etc/wendyos/device-name \
@@ -1640,6 +1642,37 @@ preserve_identity() {
     fi
 }
 
+# 0 when every member of $PRESERVE_TAR is one of $PRESERVE_ITEMS or inside one,
+# which is all preserve_identity ever packs.
+#
+# The archive on /config is not always the one this run wrote: a run with
+# nothing to carry leaves an earlier one alone, because after a power cut it is
+# the only copy of the identity. That same rule would let an archive somebody
+# put on /config ride into the new volume. Nothing on a plain partition can
+# tell the two apart, so the check is on what the archive could do: one that
+# holds only the identity paths can restore nothing the conversion would not
+# have carried from a plain /data anyway. Anything else is not ours.
+archive_holds_only_identity() {
+    _list=$(tar -tf "$PRESERVE_TAR" 2>/dev/null) || return 1
+    [ -n "$_list" ] || return 1
+    while IFS= read -r _member; do
+        _member=${_member%/}
+        _ok=0
+        for _item in $PRESERVE_ITEMS; do
+            case $_member in
+                "$_item"|"$_item"/*) _ok=1 ;;
+            esac
+        done
+        case $_member in
+            ..|../*|*/..|*/../*) _ok=0 ;;
+        esac
+        [ "$_ok" -eq 1 ] || return 1
+    done <<EOF
+$_list
+EOF
+    return 0
+}
+
 # Write the SHA-256 of $PRESERVE_TAR into the filesystem on $1, the new volume.
 # The next boot's restore unpacks that archive as root into the unlocked /data,
 # and /config, where it waits, is a plain partition anyone holding the disk can
@@ -1795,9 +1828,16 @@ fi
 # copy of the identity, so this keys off the file, not off what this run
 # carried. FAILS CLOSED like the carry itself: without the checksum the next
 # boot refuses the archive and the device comes back a stranger.
-if [ -f "$PRESERVE_TAR" ] && ! record_backup_sum "/dev/mapper/$INIT_MAP"; then
-    cryptsetup close "$INIT_MAP" 2>/dev/null || true
-    abort_container convert_failed "could not record the checksum of $PRESERVE_TAR inside the new volume, so the next boot would refuse to restore the device identity"
+#
+# An archive holding anything but the identity paths gets no checksum and the
+# conversion goes on: the restore then refuses it and leaves it on /config.
+if [ -f "$PRESERVE_TAR" ]; then
+    if ! archive_holds_only_identity; then
+        announce "WARN: $PRESERVE_TAR holds paths a conversion never carries, so it is not this device's identity archive and will not be restored into the new volume"
+    elif ! record_backup_sum "/dev/mapper/$INIT_MAP"; then
+        cryptsetup close "$INIT_MAP" 2>/dev/null || true
+        abort_container convert_failed "could not record the checksum of $PRESERVE_TAR inside the new volume, so the next boot would refuse to restore the device identity"
+    fi
 fi
 
 cryptsetup close "$INIT_MAP" 2>/dev/null || true
