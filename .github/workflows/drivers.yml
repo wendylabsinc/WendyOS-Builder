@@ -63,6 +63,26 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          # All of main, for the step below.
+          fetch-depth: 0
+
+      # The rule of build.yml's detect-changes, for a run dispatched on its own:
+      # outside a pull request, add-ons are published only from a commit on main.
+      - name: Require a commit on main
+        if: github.event_name != 'pull_request'
+        run: |
+          # Later jobs check the version input out again, so it must not be able to move.
+          if [[ -n "${VERSION:-}" && ! "$VERSION" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The version input must be the full SHA of a commit on main: a branch or tag can move after this check."
+            exit 1
+          fi
+          # The full ref name: a tag pushed as origin/main would win over the short one.
+          for commit in "$(git rev-parse HEAD)" "$GITHUB_SHA"; do
+            if ! git merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
+              echo "::error::Commit $commit is not on main, so this run may not publish nightlies, releases or driver add-ons. To build a branch, open a pull request: its images go to the isolated pr/<N>/ prefix and install with 'wendy os install --pr <N>'."
+              exit 1
+            fi
+          done
 
       - name: Download current OS build metadata
         if: inputs.os-devices != ''
@@ -323,7 +343,10 @@ jobs:
 
       - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2.2.1
 
+      # The mirror is outside pr/, where a pull request's identity cannot write.
+      # A pull request reads it; the run on main after the merge fills it.
       - name: Mirror the firmware
+        if: github.event_name != 'pull_request'
         env:
           DRIVER: ${{ matrix.driver }}
         run: |
