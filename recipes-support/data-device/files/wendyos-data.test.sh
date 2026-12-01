@@ -53,6 +53,10 @@
 #       identity archive is written inside it, where the restore looks for it.
 #   (j) that checksum cannot be made: the conversion rolls back instead of
 #       finishing a volume whose restore would refuse the identity.
+#   (k) nothing to carry, and an identity archive from an earlier attempt is
+#       on /config: it still gets its checksum, or a power cut costs the identity.
+#   (l) nothing to carry, and the archive on /config holds another path too: it
+#       gets no checksum, so the restore will refuse it.
 #
 # Not covered: the real LUKS container and the TPM enrolment (they need a TPM;
 # the conversion cases stop at luksFormat or stand a plain partition in for
@@ -662,6 +666,53 @@ if [ -z "${why}" ]; then
     ok "checksum cannot be made: the conversion rolls back and keeps the archive"
 else
     bad "checksum cannot be made: ${why}"
+    show_out
+fi
+
+# --- (k), (l) nothing to carry, and an archive is already on /config ----------
+# leftover NAME FILE... — a blank /data armed for encryption, with an archive on
+# /config holding the identity and each FILE, then one boot. Sets want and seen.
+leftover() {
+    used_board
+    flash gpt empty
+    arm_encryption
+    mkdir -p "${WORK}/tree/etc/wendyos" "${WORK}/tree/extensions" /config/backup
+    echo "0b9e8a52-old-installation" > "${WORK}/tree/etc/wendyos/device-uuid"
+    echo "a kernel module" > "${WORK}/tree/extensions/evil.raw"
+    tar -C "${WORK}/tree" -cf /config/backup/configuration.tar etc/wendyos/device-uuid "$@" \
+        || die "cannot make the leftover archive"
+    rm -f "${WORK}/seen-sum"
+    boot "${CRYPT_OPEN}"
+    want=$(sha256sum < /config/backup/configuration.tar 2>/dev/null | cut -d' ' -f1)
+    seen=$(cat "${WORK}/seen-sum" 2>/dev/null)
+    why=""
+    case "${OUT}" in
+        *"nothing to carry across the wipe"*"sealing a keyslot to the TPM failed"*) ;;
+        *) why="the conversion did not reach the TPM enrolment with nothing to carry" ;;
+    esac
+}
+
+leftover
+[ -n "${want}" ] && [ "${seen}" = "${want}" ] \
+    || why="${why:+$why, }the new volume held '${seen}', not the leftover archive's checksum"
+if [ -z "${why}" ]; then
+    ok "nothing to carry, identity archive left by an earlier attempt: it gets its checksum"
+else
+    bad "nothing to carry, identity archive left by an earlier attempt: ${why}"
+    show_out
+fi
+
+leftover extensions/evil.raw
+[ -z "${seen}" ] || why="${why:+$why, }the new volume vouches for an archive that holds extensions/evil.raw"
+case "${OUT}" in
+    *"holds paths a conversion never carries"*) ;;
+    *) why="${why:+$why, }the conversion did not say it refused the archive" ;;
+esac
+[ -f /config/backup/configuration.tar ] || why="${why:+$why, }the refused archive was deleted"
+if [ -z "${why}" ]; then
+    ok "nothing to carry, archive with a foreign path: it gets no checksum"
+else
+    bad "nothing to carry, archive with a foreign path: ${why}"
     show_out
 fi
 
