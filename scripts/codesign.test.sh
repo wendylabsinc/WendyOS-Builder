@@ -60,9 +60,10 @@ stub_pid=$!
 for _ in $(seq 50); do [[ -s "$tmp/PORT" ]] && break; sleep 0.1; done
 [[ -s "$tmp/PORT" ]] || fail "stub did not start"
 
-CODESIGN_URL="http://127.0.0.1:$(cat "$tmp/PORT")/v1/sign/blob"
-export CODESIGN_URL
+stub="http://127.0.0.1:$(cat "$tmp/PORT")/v1/sign/blob"
 export CODESIGN_TOKEN="test-token"
+# An exported endpoint must not redirect the token.
+export CODESIGN_URL="http://127.0.0.1:1/elsewhere"
 
 # Two variants of one machine: they share the image and SBOM, and the
 # flashpack lives in its own directory.
@@ -83,8 +84,8 @@ cat > "$tmp/entry-b.json" <<JSON
 JSON
 
 out="$tmp/out"
-"$here/codesign.sh" "$out" "$tmp/entry-a.json" "$tmp/deploy" "$tmp/flashpack" > /dev/null
-"$here/codesign.sh" "$out" "$tmp/entry-b.json" "$tmp/deploy" > /dev/null
+"$here/codesign.sh" --test-url "$stub" "$out" "$tmp/entry-a.json" "$tmp/deploy" "$tmp/flashpack" > /dev/null
+"$here/codesign.sh" --test-url "$stub" "$out" "$tmp/entry-b.json" "$tmp/deploy" > /dev/null
 
 for local in deploy/img.wic.zst deploy/img.wic.bmap deploy/sbom.spdx.tar.zst \
              flashpack/fp.flashpack.tar.zst deploy/devkit.tar.zst; do
@@ -104,13 +105,13 @@ jq -e -s 'all(.[]; .auth == "Bearer test-token" and .body.digest_alg == "sha384"
 # A rate limit is retried.
 rm -rf "$out"
 echo 429-once > "$tmp/MODE"
-"$here/codesign.sh" "$out" "$tmp/entry-b.json" "$tmp/deploy" > /dev/null || fail "429 not retried"
+"$here/codesign.sh" --test-url "$stub" "$out" "$tmp/entry-b.json" "$tmp/deploy" > /dev/null || fail "429 not retried"
 [[ -s "$out/$p/sbom.spdx.tar.zst.ecdsa.p7s" ]] || fail "no signature after retry"
 
 # Any other refusal fails the run.
 rm -rf "$out"
 echo 403 > "$tmp/MODE"
-if "$here/codesign.sh" "$out" "$tmp/entry-b.json" "$tmp/deploy" 2> "$tmp/err"; then
+if "$here/codesign.sh" --test-url "$stub" "$out" "$tmp/entry-b.json" "$tmp/deploy" 2> "$tmp/err"; then
   fail "403 did not fail"
 fi
 grep -q RULE_NOT_MATCHED "$tmp/err" || fail "403 error body not reported"
@@ -118,7 +119,7 @@ grep -q test-token "$tmp/err" && fail "token leaked into the error output"
 
 # A published object with no local bytes fails the run.
 echo ok > "$tmp/MODE"
-if "$here/codesign.sh" "$out" "$tmp/entry-a.json" "$tmp/deploy" > /dev/null 2>&1; then
+if "$here/codesign.sh" --test-url "$stub" "$out" "$tmp/entry-a.json" "$tmp/deploy" > /dev/null 2>&1; then
   fail "missing local file did not fail"
 fi
 

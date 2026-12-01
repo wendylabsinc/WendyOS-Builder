@@ -71,6 +71,19 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       is-release: ${{ steps.version.outputs.is-release }}
     steps:
+      # The code-signing service trusts runs on main and on release tags, so
+      # such a run must build its own commit. Refuse a 'version' override there
+      # before any checked-out code runs, in this job, which has no OIDC token.
+      # refs/tags/*.*.* is the service's tag pattern, wider than X.Y.Z.
+      - name: Refuse a version override on main or a release tag
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          if [[ -n "$VERSION_INPUT" && ( "$GITHUB_REF" == "refs/heads/main" || "$GITHUB_REF" == refs/tags/*.*.* ) ]]; then
+            echo "::error::The 'version' input is not allowed on $GITHUB_REF: runs there are signed and must build their own commit. To build another ref, run this workflow from that branch ('Use workflow from') and leave 'version' empty."
+            exit 1
+          fi
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -1120,23 +1133,24 @@ jobs:
 
       # Code signing: every published file gets <file>.mldsa.p7s and
       # <file>.ecdsa.p7s next to it in the bucket. The signing service trusts
-      # main and MAJOR.MINOR.PATCH tag runs of this workflow, and picks its
-      # nightly or release rule from the token's ref. A dispatch with a
-      # 'version' input builds other code under that trusted ref, so a job that
-      # did not build the run's own commit publishes unsigned, as it did before
-      # signing existed. Signing runs before the manifest entry is handed to
-      # publish, so a failed signature keeps this device out of the manifests.
+      # runs of this workflow on main and on refs/tags/*.*.*, and picks its
+      # nightly or release rule from the token's ref; this job signs exactly
+      # those runs. detect-changes already refuses a 'version' override there;
+      # as a second guard, a trusted run whose checkout is not the run's own
+      # commit fails here rather than publish. Signing runs before the manifest
+      # entry is handed to publish, so a failed signature keeps this device out
+      # of the manifests.
       - name: Decide whether to sign
         id: codesign
         run: |
           set -euo pipefail
           HEAD_SHA=$(git -C "$GITHUB_WORKSPACE/wendyos" rev-parse HEAD)
-          if [[ "$GITHUB_REF" != "refs/heads/main" && ! "$GITHUB_REF" =~ ^refs/tags/[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          if [[ "$GITHUB_REF" != "refs/heads/main" && "$GITHUB_REF" != refs/tags/*.*.* ]]; then
             echo "Not signing: $GITHUB_REF is not main or a release tag."
             echo "sign=false" >> "$GITHUB_OUTPUT"
           elif [[ "$HEAD_SHA" != "$GITHUB_SHA" ]]; then
-            echo "::warning::Not signing: built $HEAD_SHA, not this run's commit $GITHUB_SHA."
-            echo "sign=false" >> "$GITHUB_OUTPUT"
+            echo "::error::Built $HEAD_SHA, not this run's commit $GITHUB_SHA: refusing to publish on $GITHUB_REF."
+            exit 1
           else
             echo "sign=true" >> "$GITHUB_OUTPUT"
           fi
@@ -1145,7 +1159,7 @@ jobs:
       - name: Get code-signing token
         id: codesign-token
         if: steps.codesign.outputs.sign == 'true'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: core.setOutput('token', await core.getIDToken('pki.wendy.dev'))
 
@@ -1167,7 +1181,7 @@ jobs:
 
       - name: Upload signatures next to the published files
         if: steps.codesign.outputs.sign == 'true'
-        uses: google-github-actions/upload-cloud-storage@v3
+        uses: google-github-actions/upload-cloud-storage@6397bd7208e18d13ba2619ee21b9873edc94427a # v3.0.0
         with:
           path: ${{ runner.temp }}/codesign
           destination: wendyos-images-public
@@ -1221,7 +1235,8 @@ jobs:
   publish:
     name: Publish manifests
     needs: [detect-changes, build]
-    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    # detect-changes must pass: it refuses runs that may not publish.
+    if: ${{ !cancelled() && needs.detect-changes.result == 'success' && github.event_name != 'pull_request' }}
     concurrency:
       group: update-master-manifest
       cancel-in-progress: false
@@ -1463,8 +1478,9 @@ jobs:
     name: Driver add-ons
     needs: [detect-changes, publish, publish-pr]
     # No devices check: a driver-only PR skips the matrix and is exactly the
-    # case this job has to cover.
-    if: ${{ !cancelled() }}
+    # case this job has to cover. detect-changes must pass: it refuses runs
+    # that may not publish.
+    if: ${{ !cancelled() && needs.detect-changes.result == 'success' }}
     # A called workflow cannot widen these, and id-token is not granted by
     # default, so the add-on publish could not mint an OIDC token without it.
     permissions:

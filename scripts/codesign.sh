@@ -5,16 +5,18 @@
 # written to OUT_DIR/<object>.mldsa.p7s and OUT_DIR/<object>.ecdsa.p7s, where
 # <object> is the file's bucket path, so OUT_DIR uploads as-is next to the files.
 #
-# Usage: codesign.sh OUT_DIR ENTRY_JSON SEARCH_DIR...
+# Usage: codesign.sh [--test-url URL] OUT_DIR ENTRY_JSON SEARCH_DIR...
 #   ENTRY_JSON  the manifest entry the publisher wrote (--metadata-out). Every
 #               field whose name ends in "path" is a published object.
 #   SEARCH_DIR  directories holding the bytes the publisher uploaded. The
 #               local file is the first one named like the object.
+#   --test-url  sign endpoint for tests (a local stub). The endpoint is not
+#               read from the environment, so nothing an earlier step exports
+#               can send the token to another host.
 #
 # Env:
 #   CODESIGN_TOKEN  GitHub OIDC token for audience pki.wendy.dev (required).
 #                   The service picks the signing rule from its claims.
-#   CODESIGN_URL    sign endpoint; the tests point it at a local stub.
 #
 # Transient answers (429 rate limit, 503 busy, and curl's other transient
 # codes) are retried a bounded number of times, honouring Retry-After; any
@@ -22,7 +24,11 @@
 set -euo pipefail
 
 : "${CODESIGN_TOKEN:?CODESIGN_TOKEN is required}"
-url=${CODESIGN_URL:-https://codesign.pki.wendy.dev/v1/sign/blob}
+url=https://codesign.pki.wendy.dev/v1/sign/blob
+if [[ "${1:-}" == --test-url ]]; then
+  url=$2
+  shift 2
+fi
 out_dir=$1
 entry=$2
 shift 2
