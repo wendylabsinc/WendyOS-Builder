@@ -49,8 +49,14 @@
 #   (h) the conversion's erase ends the boot while an earlier attempt's marker
 #       is still there: the marker must not survive, or /data never mounts.
 #
-# Not covered: the LUKS container and everything after it (it needs a TPM; the
-# conversion cases stop at luksFormat), the MBR extended container, and the
+#   (i) the conversion gets as far as the new volume: the checksum of the
+#       identity archive is written inside it, where the restore looks for it.
+#   (j) that checksum cannot be made: the conversion rolls back instead of
+#       finishing a volume whose restore would refuse the identity.
+#
+# Not covered: the real LUKS container and the TPM enrolment (they need a TPM;
+# the conversion cases stop at luksFormat or stand a plain partition in for
+# the container and stop at the enrolment), the MBR extended container, and the
 # online resize unit, whose result is stood in for by resize2fs.
 set -uo pipefail
 
@@ -185,6 +191,34 @@ EOF
 printf '#!/bin/sh\nexit 0\n' > "${CRYPT}/systemd-cryptenroll"
 printf '#!/bin/sh\nexit 0\n' > "${CRYPT}/systemd-cryptsetup"
 chmod +x "${CRYPT}/cryptsetup" "${CRYPT}/systemd-cryptenroll" "${CRYPT}/systemd-cryptsetup"
+
+# Crypt tools that let the conversion past luksFormat. The "container" is the
+# partition itself: open links /dev/mapper/NAME to it, close removes the link.
+# The enrolment then fails, after copying out the checksum the conversion wrote
+# into the new volume, because the rollback that follows erases the volume.
+CRYPT_OPEN="${WORK}/crypt-open"
+NO_SUM="${WORK}/no-sum"
+mkdir -p "${CRYPT_OPEN}" "${NO_SUM}"
+cat > "${CRYPT_OPEN}/cryptsetup" <<'EOF'
+#!/bin/sh
+case "$1" in
+    open) mkdir -p /dev/mapper && ln -sf "$3" "/dev/mapper/$4" ;;
+    close) rm -f "/dev/mapper/$2" ;;
+esac
+exit 0
+EOF
+cat > "${CRYPT_OPEN}/systemd-cryptenroll" <<EOF
+#!/bin/sh
+if mount -t ext4 -o ro "\$(cat "${WORK}/data-part")" "${MNT}" 2>/dev/null; then
+    cat "${MNT}/.backup-sha256" > "${WORK}/seen-sum" 2>/dev/null
+    umount "${MNT}"
+fi
+exit 1
+EOF
+printf '#!/bin/sh\nexit 0\n' > "${CRYPT_OPEN}/systemd-cryptsetup"
+printf '#!/bin/sh\nexit 1\n' > "${NO_SUM}/sha256sum"
+chmod +x "${CRYPT_OPEN}/cryptsetup" "${CRYPT_OPEN}/systemd-cryptenroll" \
+    "${CRYPT_OPEN}/systemd-cryptsetup" "${NO_SUM}/sha256sum"
 
 # --- the fixture ---------------------------------------------------------------
 # Sizes in MiB. The image is what gets flashed: config, then /data at its stock
@@ -581,6 +615,53 @@ if [ -z "${why}" ]; then
     ok "conversion ends at the erase: no marker is left behind"
 else
     bad "conversion ends at the erase: ${why}"
+    show_out
+fi
+
+# --- (i) the checksum of the identity archive goes into the new volume -------
+# The restore unpacks the archive as root into the unlocked /data, and takes it
+# on an encrypted /data only when this checksum matches.
+used_board
+arm_encryption
+rm -f "${WORK}/seen-sum"
+boot "${CRYPT_OPEN}"
+why=""
+case "${OUT}" in
+    *"sealing a keyslot to the TPM failed"*) ;;
+    *) why="the conversion did not reach the TPM enrolment" ;;
+esac
+want=$(sha256sum < /config/backup/configuration.tar 2>/dev/null | cut -d' ' -f1)
+seen=$(cat "${WORK}/seen-sum" 2>/dev/null)
+[ -n "${want}" ] || why="${why:+$why, }no archive on /config"
+[ "${seen}" = "${want}" ] || why="${why:+$why, }the new volume held '${seen}', not the archive's checksum"
+[ ! -e /config/data.enroll.pending ] || why="${why:+$why, }the conversion marker was left behind"
+if [ -z "${why}" ]; then
+    ok "conversion reaches the new volume: the archive's checksum is written inside it"
+else
+    bad "conversion reaches the new volume: ${why}"
+    show_out
+fi
+
+# --- (j) no checksum, no encrypted volume ------------------------------------
+# A volume finished without it would refuse its own identity on the next boot.
+used_board
+arm_encryption
+boot "${NO_SUM}:${CRYPT_OPEN}"
+why=""
+[ "${RC}" -eq 1 ] || why="exit ${RC}"
+case "${OUT}" in
+    *"could not record the checksum"*"rolled back to a plain /data"*) ;;
+    *) why="${why:+$why, }the conversion did not roll back when the checksum could not be made" ;;
+esac
+carried=$(tar -xOf /config/backup/configuration.tar etc/wendyos/device-uuid 2>/dev/null)
+[ "${carried}" = "0b9e8a52-old-installation" ] || why="${why:+$why, }the identity archive did not survive the rollback"
+[ ! -e /config/data.enroll.pending ] || why="${why:+$why, }the conversion marker was left behind"
+identity
+[ $? -ne 2 ] || why="${why:+$why, }/data does not mount after the rollback"
+if [ -z "${why}" ]; then
+    ok "checksum cannot be made: the conversion rolls back and keeps the archive"
+else
+    bad "checksum cannot be made: ${why}"
     show_out
 fi
 

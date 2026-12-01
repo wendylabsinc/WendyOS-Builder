@@ -82,6 +82,10 @@ MARKER="${CONFIG_DIR}/data.enroll.pending"
 RECORD_MNT=/run/wendyos-data-record
 RECORD_NAME=.encryption
 
+# The SHA-256 of the identity archive, at the root of the new volume. The name
+# is shared with setup-etc-binds.sh, which reads it.
+BACKUP_SUM_NAME=.backup-sha256
+
 # What the conversion carries across the wipe, as paths RELATIVE to /data.
 # A conversion destroys everything on /data, and these few files are what make
 # the device itself: the uuid and the name the fleet knows it by, the owner's
@@ -99,9 +103,13 @@ RECORD_NAME=.encryption
 # bind there needs a matching entry here.
 #
 # The archive on /config is not encrypted. The device key and the Wi-Fi
-# passwords sit there in plain form until the next boot restores and deletes
-# it, and deletion does not overwrite the blocks. That is no worse than before
-# the conversion, when the same files sat in plain form on /data. Accepted.
+# passwords sit there in plain form until the next boot restores it, and the
+# restore overwrites the archive before deleting it.
+#
+# /config is also writable by anyone holding the disk, and the restore unpacks
+# as root into the unlocked /data. So the conversion writes the archive's
+# SHA-256 into the new volume ($BACKUP_SUM_NAME, see record_backup_sum), and on
+# an encrypted /data the restore takes only the archive that matches it.
 PRESERVE_ITEMS="\
 etc/wendyos/device-uuid \
 etc/wendyos/device-name \
@@ -1632,6 +1640,29 @@ preserve_identity() {
     fi
 }
 
+# Write the SHA-256 of $PRESERVE_TAR into the filesystem on $1, the new volume.
+# The next boot's restore unpacks that archive as root into the unlocked /data,
+# and /config, where it waits, is a plain partition anyone holding the disk can
+# write. The checksum is what lets the restore tell the conversion's own
+# archive from one somebody put there, and it is only worth anything inside the
+# volume, where writing it takes the key.
+record_backup_sum() {
+    _sum=$(sha256sum < "$PRESERVE_TAR" 2>/dev/null) || return 1
+    _sum=${_sum%% *}
+    [ -n "$_sum" ] || return 1
+    mkdir -p "$RECORD_MNT" 2>/dev/null || return 1
+    if ! mount -t ext4 "$1" "$RECORD_MNT" 2>/dev/null; then
+        rmdir "$RECORD_MNT" 2>/dev/null || true
+        return 1
+    fi
+    _rc=0
+    printf '%s\n' "$_sum" > "$RECORD_MNT/$BACKUP_SUM_NAME" 2>/dev/null || _rc=1
+    sync 2>/dev/null || true
+    umount "$RECORD_MNT" 2>/dev/null || _rc=1
+    rmdir "$RECORD_MNT" 2>/dev/null || true
+    return "$_rc"
+}
+
 announce "converting /data to LUKS2 (this device was armed through $CONF)"
 
 # 0) A reflash leaves the previous installation's ext4 larger than the
@@ -1758,6 +1789,15 @@ announce "making the ext4 filesystem inside the new container"
 if ! mkfs.ext4 -q -E lazy_journal_init=1 -L data "/dev/mapper/$INIT_MAP"; then
     cryptsetup close "$INIT_MAP" 2>/dev/null || true
     abort_container convert_failed "mkfs.ext4 inside the new container failed"
+fi
+
+# An archive from an attempt that lost power is still there and still the only
+# copy of the identity, so this keys off the file, not off what this run
+# carried. FAILS CLOSED like the carry itself: without the checksum the next
+# boot refuses the archive and the device comes back a stranger.
+if [ -f "$PRESERVE_TAR" ] && ! record_backup_sum "/dev/mapper/$INIT_MAP"; then
+    cryptsetup close "$INIT_MAP" 2>/dev/null || true
+    abort_container convert_failed "could not record the checksum of $PRESERVE_TAR inside the new volume, so the next boot would refuse to restore the device identity"
 fi
 
 cryptsetup close "$INIT_MAP" 2>/dev/null || true
