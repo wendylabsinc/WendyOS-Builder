@@ -50,10 +50,12 @@ Second, every other run builds only a commit that is on `main`, which changes
 only through approved pull requests. `detect-changes` fails a push, tag or manual run
 when the checked-out commit (the `version` input, when set) or the run's own
 commit is not an ancestor of `origin/main`, before any job holds an OIDC token.
+`version` must be a full commit SHA: later jobs check it out again, and a branch
+or tag could move in between. `promote.yml` applies the same rule before it tags.
 `drivers.yml` applies the same rule when dispatched alone. To build a branch,
 open a pull request: its images go to `pr/<N>/` and install with
 `wendy os install --pr <N>`. A nightly that was built from a branch before this
-rule can not be released: its release build stops at this check.
+rule can not be released.
 
 Neither rule is a boundary. A manual run executes the workflow file of the
 branch it starts from, a pushed tag the file at the tagged commit, and a

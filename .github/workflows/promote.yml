@@ -72,6 +72,13 @@ jobs:
           SHA=$(git rev-parse "refs/tags/${SOURCE_NIGHTLY}^{commit}")
           echo "Promoting commit $SHA ($SOURCE_NIGHTLY) to $TAG"
 
+          # build.yml publishes only commits on main. Stop here, before a tag
+          # and a release exist for a nightly that it would refuse.
+          if ! git merge-base --is-ancestor "$SHA" refs/remotes/origin/main; then
+            echo "ERROR: $SOURCE_NIGHTLY ($SHA) is not on main, so it cannot be released."
+            exit 1
+          fi
+
           # The tag-triggered release build publishes with the tag as the
           # version and fails if it disagrees with DISTRO_VERSION baked into
           # the image. Catch that here, before any tag exists.

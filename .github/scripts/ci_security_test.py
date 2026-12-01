@@ -400,10 +400,10 @@ class BuildGateTests(unittest.TestCase):
                            '-c', 'commit.gpgsign=false', *arguments]
                 return subprocess.run(command, check=True, capture_output=True, text=True).stdout.strip()
 
-            def gate(head, run_commit):
+            def gate(head, run_commit, version=''):
                 """Run the gate with `head` checked out, in a run started for `run_commit`."""
                 git('checkout', '-q', '--detach', head)
-                env = {'PATH': os.environ['PATH'], 'GITHUB_SHA': run_commit}
+                env = {'PATH': os.environ['PATH'], 'GITHUB_SHA': run_commit, 'VERSION': version}
                 return subprocess.run(['bash', '-e', '-c', script], cwd=repo, env=env, capture_output=True, text=True)
 
             git('init', '-q')
@@ -424,6 +424,15 @@ class BuildGateTests(unittest.TestCase):
                 self.assertNotEqual(refused.returncode, 0)
                 self.assertIn('::error::', refused.stdout)
                 self.assertIn('wendy os install --pr', refused.stdout)
+            # The version input is checked out again by later jobs, so only a full commit SHA,
+            # which cannot move after this check, is accepted.
+            self.assertEqual(gate(nightly, main, version=nightly).returncode, 0)
+            for moving in ['main', 'some-branch', '0.21.0', nightly[:12]]:
+                self.assertNotEqual(gate(main, main, version=moving).returncode, 0)
+            # Anyone who can push a tag can name it origin/main; it must not stand in for main.
+            git('tag', 'origin/main', branch)
+            self.assertNotEqual(gate(branch, branch).returncode, 0)
+            git('tag', '-d', 'origin/main')
             # Fail closed when main was not fetched.
             git('update-ref', '-d', 'refs/remotes/origin/main')
             self.assertNotEqual(gate(main, main).returncode, 0)
