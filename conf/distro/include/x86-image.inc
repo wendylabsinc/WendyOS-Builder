@@ -17,9 +17,12 @@ require conf/distro/include/wendyos-rootfs-size.inc
 #   - Fixed-size pin: shipping dnf makes oe-core's rootfs_rpm add 100 MiB to
 #     IMAGE_ROOTFS_EXTRA_SPACE, which breaks the floor==ceiling A/B slot sizing
 #     (the ext4 must equal the fixed slot exactly). Off => EXTRA_SPACE = 0.
-# sshd stays on — x86 is a dev/PC-class target and ssh is useful for bring-up.
+# sshd follows the fleet default, off (WENDYOS_SSHD ??= "0" in
+# conf/template/include/local/common.inc): a PC on a LAN is not a debug target.
+# Opt in per build with WENDYOS_SSHD = "1" in local.conf or auto.conf, as
+# bootstrap.sh --debug, PR builds and the build.yml sshd input do. Do not set a
+# default scoped to x86-wendyos here: it would also beat WENDYOS_SSHD = "0".
 WENDYOS_ENABLE_PACKAGE_MANAGEMENT:x86-wendyos ?= "0"
-WENDYOS_SSHD:x86-wendyos ?= "1"
 
 # Useful on commodity PCs and harmless on machines without a given bus/device.
 # packagegroup-wendyos-x86 (meta-x86-extensions) carries the NUC network/BT/GPU
