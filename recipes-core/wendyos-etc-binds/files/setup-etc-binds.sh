@@ -18,6 +18,10 @@ BACKUP_DIR="${CONFIG_DIR}/backup"
 # one-line change there and no change here.
 BACKUP_TAR="${BACKUP_DIR}/configuration.tar"
 
+# The SHA-256 of that archive, written by the same conversion at the root of
+# the volume it made. See restore_backup.
+BACKUP_SUM_NAME=".backup-sha256"
+
 log_info() {
     logger -t "${LOG_TAG}" -p user.info "$1"
     echo "[INFO] $1"
@@ -97,6 +101,76 @@ restore_device_type() {
     return 1
 }
 
+# 0 when the filesystem mounted at $1 is on an unlocked LUKS volume. /proc/mounts
+# lists an over-mount last, so the last line for the mount point wins.
+mounted_on_luks() {
+    local where="$1" dev="" src mnt _rest
+    while read -r src mnt _rest; do
+        if [ "$mnt" = "$where" ]; then
+            dev="$src"
+        fi
+    done < /proc/mounts
+    [ -n "$dev" ] || return 1
+    dev=$(readlink -f "$dev") || return 1
+    # Every dm-crypt mapping's UUID starts with CRYPT-; a partition has none.
+    [[ "$(cat "/sys/class/block/${dev##*/}/dm/uuid" 2>/dev/null)" == CRYPT-* ]]
+}
+
+# Put back what a /data encryption conversion carried across the wipe.
+# $1 the mounted /data, $2 the archive, $3 "1" when /data is encrypted.
+#
+# The archive waits on /config, which is not encrypted: anyone holding the disk
+# can write to it. It is unpacked here as root, so on an encrypted /data it
+# would be the one way to put files inside the volume without its key -- a
+# driver add-on that loads a kernel module, an updater setting, an SSH key. An
+# encrypted /data therefore takes the archive only when its SHA-256 matches the
+# one wendyos-data.sh wrote inside the volume during the conversion. A plain
+# /data takes any archive, as before: it is exactly as writable as /config.
+restore_backup() {
+    local data="$1" archive="$2" encrypted="$3"
+    local sum_file="${data}/${BACKUP_SUM_NAME}" want have
+
+    [ -f "$archive" ] || return 0
+
+    if [ "$encrypted" = "1" ]; then
+        want=$(tr -d '[:space:]' < "$sum_file" 2>/dev/null) || want=""
+        have=$(sha256sum < "$archive") || have=""
+        have="${have%% *}"
+        if [ -z "$want" ] || [ "$want" != "$have" ]; then
+            # Left where it is: it may be evidence, and it is not ours to delete.
+            log_error "Phase 0: ${archive} is not the archive this volume's conversion wrote, so it is not restored into the encrypted /data"
+            return 1
+        fi
+    fi
+
+    log_info "Phase 0: restoring ${archive} into ${data}"
+
+    # -v so the journal names every file, which is the only record that the
+    # device kept its identity across the conversion.
+    if ! tar -C "$data" -xpvf "$archive" --skip-old-files
+    then
+        # Left in place so the next boot tries again.
+        log_error "Phase 0: failed to extract ${archive}, keeping it for the next boot"
+        return 1
+    fi
+
+    # The archive holds the device key and the Wi-Fi passwords in the clear, so
+    # it is overwritten before it is unlinked: a plain rm leaves them readable
+    # in free space on a partition nothing encrypts. Only the archive goes. The
+    # directory stays for whatever else comes to live on /config/backup.
+    # ponytail: an in-place overwrite. Flash may keep the old pages below the
+    # block layer; sealing the archive to the TPM when it is written is the
+    # upgrade if that matters.
+    if shred -u -n 1 "$archive" 2>/dev/null || rm -f "$archive"
+    then
+        rm -f "$sum_file" || true
+        log_info "Phase 0: restore complete, removed ${archive}"
+    else
+        log_error "Phase 0: failed to remove ${archive} after a complete restore"
+    fi
+    return 0
+}
+
 # Tests source this file for the functions above.
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then
     return 0
@@ -146,27 +220,15 @@ log_info "Setting up persistent /etc bind mounts from /data"
 if ! mountpoint -q "${CONFIG_DIR}"
 then
     log_info "Phase 0: ${CONFIG_DIR} is not mounted, so there is nothing to restore from it"
-elif [ -f "${BACKUP_TAR}" ]
-then
-    log_info "Phase 0: restoring ${BACKUP_TAR} into /data"
-
-    # -v so the journal names every file, which is the only record that the
-    # device kept its identity across the conversion.
-    if tar -C /data -xpvf "${BACKUP_TAR}" --skip-old-files
+else
+    # Not a reason to fail this service: the bind mounts below still have to
+    # be set up, and restore_backup has said what went wrong.
+    DATA_ENCRYPTED=0
+    if mounted_on_luks /data
     then
-        # Only the archive goes. The directory stays for whatever else comes
-        # to live on /config/backup.
-        if rm -f "${BACKUP_TAR}"
-        then
-            log_info "Phase 0: restore complete, removed ${BACKUP_TAR}"
-        else
-            log_error "Phase 0: failed to remove ${BACKUP_TAR} after a complete restore"
-        fi
-    else
-        # Left in place so the next boot tries again, and NOT a reason to fail
-        # this service: the bind mounts below still have to be set up.
-        log_error "Phase 0: failed to extract ${BACKUP_TAR}, keeping it for the next boot"
+        DATA_ENCRYPTED=1
     fi
+    restore_backup /data "${BACKUP_TAR}" "${DATA_ENCRYPTED}" || true
 fi
 
 # PHASE 1: identity files persistence (device-uuid, device-name)

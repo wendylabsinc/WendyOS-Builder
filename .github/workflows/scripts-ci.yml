@@ -108,6 +108,7 @@ on:
       - 'recipes-core/wendyos-identity/wendyos-identity_1.0.bb'
       - 'recipes-core/gadget-setup/files/*'
       - 'scripts/device_type_test.py'
+      - 'scripts/config_backup_restore_test.py'
       - 'recipes-connectivity/avahi/files/*.sh'
       - 'recipes-connectivity/networkmanager/**'
       - 'recipes-connectivity/wpa-supplicant/**'
@@ -245,6 +246,7 @@ on:
       - 'recipes-core/wendyos-identity/wendyos-identity_1.0.bb'
       - 'recipes-core/gadget-setup/files/*'
       - 'scripts/device_type_test.py'
+      - 'scripts/config_backup_restore_test.py'
       - 'recipes-connectivity/avahi/files/*.sh'
       - 'recipes-connectivity/networkmanager/**'
       - 'recipes-connectivity/wpa-supplicant/**'
@@ -403,6 +405,10 @@ jobs:
 
       - name: Test device type recovery and recipe installation
         run: python3 -m unittest scripts/device_type_test.py
+
+      # /config is a plain partition; the restore must not let it write into an encrypted /data.
+      - name: Test what the boot-time restore takes from /config
+        run: python3 -m unittest scripts/config_backup_restore_test.py -v
 
       # The mDNS publisher decides what 'wendy device list' shows for every
       # device; a precedence bug there silently reverts an operator's rename on
