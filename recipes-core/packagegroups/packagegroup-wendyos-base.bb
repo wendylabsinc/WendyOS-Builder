@@ -11,6 +11,7 @@ RDEPENDS:${PN} = " \
     packagegroup-core-boot \
     bash \
     coreutils \
+    findutils \
     libstdc++ \
     file \
     util-linux \
