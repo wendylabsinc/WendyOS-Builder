@@ -18,6 +18,10 @@ BACKUP_DIR="${CONFIG_DIR}/backup"
 # one-line change there and no change here.
 BACKUP_TAR="${BACKUP_DIR}/configuration.tar"
 
+# 10-data.conf skips the /etc overlay while this file exists. The path must
+# match the condition there.
+RESTORE_FAILED="/run/wendyos/etc-restore-failed"
+
 log_info() {
     logger -t "${LOG_TAG}" -p user.info "$1"
     echo "[INFO] $1"
@@ -182,6 +186,13 @@ then
         # Left in place so the next boot tries again, and NOT a reason to fail
         # this service: the bind mounts below still have to be set up.
         log_error "Phase 0: failed to extract ${BACKUP_TAR}, keeping it for the next boot"
+
+        if install -d -m 0755 "$(dirname "${RESTORE_FAILED}")" && touch "${RESTORE_FAILED}"
+        then
+            log_info "Phase 0: wrote ${RESTORE_FAILED}, the /etc overlay is skipped on this boot"
+        else
+            log_error "Phase 0: failed to write ${RESTORE_FAILED}, the /etc overlay will be laid on the half-restored layer"
+        fi
     fi
 fi
 
