@@ -130,6 +130,9 @@ on:
       - 'recipes-core/wendyos-etc-binds/files/*'
       - 'meta-qcom-extensions/files/grub/*'
       - 'meta-qcom-extensions/recipes-bsp/grub/*'
+      - 'meta-x86-extensions/files/wic/grubAB.cfg'
+      - 'meta-rpi-extensions/recipes-bsp/u-boot/**'
+      - 'scripts/bootloader_prompt_lock_test.py'
       - 'meta-qcom-extensions/recipes-bsp/partition/files/*'
       - 'meta-arduino-extensions/recipes-bsp/partition/files/*'
       - 'meta-qcom-extensions/recipes-core/wendyos-config-setup/files/*'
@@ -267,6 +270,9 @@ on:
       - 'recipes-core/wendyos-etc-binds/files/*'
       - 'meta-qcom-extensions/files/grub/*'
       - 'meta-qcom-extensions/recipes-bsp/grub/*'
+      - 'meta-x86-extensions/files/wic/grubAB.cfg'
+      - 'meta-rpi-extensions/recipes-bsp/u-boot/**'
+      - 'scripts/bootloader_prompt_lock_test.py'
       - 'meta-qcom-extensions/recipes-bsp/partition/files/*'
       - 'meta-arduino-extensions/recipes-bsp/partition/files/*'
       - 'meta-qcom-extensions/recipes-core/wendyos-config-setup/files/*'
@@ -434,6 +440,9 @@ jobs:
       # partitions.conf, the grub-efi bbappend and the grubenv connector.
       - name: Run Dragonwing GRUB A/B config checks
         run: bash meta-qcom-extensions/files/grub/grubAB-qcom.test.sh
+
+      - name: Check that no bootloader stops at a usable prompt
+        run: python3 -m unittest scripts/bootloader_prompt_lock_test.py -v
 
       - name: Run Dragonwing NPU stack checks
         run: bash scripts/qcom-npu.test.sh
