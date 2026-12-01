@@ -1,8 +1,10 @@
 # Local credentials
 
 New WendyOS images create `wendy` with a locked password. There is no shared
-password, including in debug images. Enabling a console or SSH listener does
-not unlock the account. Root remains locked for direct login.
+password. The one exception is an image built locally with `bootstrap.sh
+--debug`, which has the password `wendy` (see "Debug builds"). Enabling a
+console or SSH listener does not unlock the account. Root remains locked for
+direct login.
 
 ## Provision an individual device
 
@@ -57,9 +59,10 @@ device keeps its whole `wendy` entry, so password aging limits that a later
 image sets for `wendy` do not reach the device.
 
 When `/data` is not mounted, no overlay is laid and the slot uses the image's
-own `/etc`. `wendy` then has no password. This is a recovery case: a debug
-image still opens a root shell on its console (see "Debug builds"), and a
-release image is reflashed. A password set during such a boot goes into the
+own `/etc`. `wendy` then has no password, or the password `wendy` on a local
+debug image. This is a recovery case: a CI pull-request image still opens a
+root shell on its console (see "Debug builds"), and a release image is
+reflashed. A password set during such a boot goes into the
 slot's own `/etc` and is hidden again once `/data` is mounted. The same holds
 for a boot after the one-time conversion to an encrypted `/data` when the
 saved `/data` content could not be put back. The next boot tries again.
@@ -87,14 +90,30 @@ before installing this image.
 
 ## Debug builds
 
-Images built with `bootstrap.sh --debug` and CI pull-request images set
-`WENDYOS_CONSOLE_AUTOLOGIN = "1"`. On these images the serial console and the
-screen open a root shell without a login, so a board can still be debugged
-when the Agent or the network is down. This adds no credential: the `wendy` and
-root passwords stay locked, and SSH still needs a key or a provisioned
-password. The build fails if the setting is used without `WENDYOS_DEBUG = "1"`
-and an enabled console login, or on a build that CI stamps as nightly or
-release (`WENDYOS_BUILD_KIND`). Never deploy an image built with it.
+Images built locally with `bootstrap.sh --debug` (`WENDYOS_BUILD_KIND` is
+"local" and `WENDYOS_DEBUG = "1"`) give `wendy` the password `wendy`. Login
+does not ask to change it. These images open no root shell on the console:
+log in as `wendy`. Never deploy such an image.
+
+CI pull-request images set `WENDYOS_CONSOLE_AUTOLOGIN = "1"`. On these images
+the serial console and the screen open a root shell without a login, so a
+board can still be debugged when the Agent or the network is down. This adds
+no credential: `wendy` has no password, root stays locked, and SSH still needs
+a key or a provisioned password. The build fails if the setting is used
+without `WENDYOS_DEBUG = "1"` and an enabled console login, or on any build
+that CI does not stamp as a pull-request build (`WENDYOS_BUILD_KIND` "pr"),
+local builds included. Never deploy an image built with it. CI nightly images
+also set `WENDYOS_DEBUG = "1"`, but get neither the password nor the root
+shell.
+
+A device keeps the `wendy` entry it got on its first boot with `/data` (see
+"Updates and recovery"). So a device that first ran a local debug image keeps
+the password `wendy` after an update to any other image, release images
+included. Before using such a device as a real device, reflash `/data`, or
+empty `/data/etc-overlay/etc` while the `/etc` overlay is not mounted. Emptying
+it also removes every other change the device made to `/etc`, such as its SSH
+host keys. The reverse also holds: a local debug image installed as an update
+on a device that already has its own entry does not set the password `wendy`.
 
 ## Assessment evidence
 

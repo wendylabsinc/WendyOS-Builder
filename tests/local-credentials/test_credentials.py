@@ -22,7 +22,11 @@ class CredentialsTest(unittest.TestCase):
         # Read the lock value from the actual user recipe, not a test fixture.
         recipe = pathlib.Path('/test/wendyos-user.bb').read_text()
         useradd = re.search(r'^USERADD_PARAM:\$\{PN\} = "(.*)"$', recipe, re.M)[1]
-        password = re.search(r"-p '([^']*)'", useradd)[1]
+        # The recipe picks -p with wendy_password(). Its last return line is the
+        # value for every build except a local debug build.
+        self.assertIn("-p '${@wendy_password(d)}'", useradd)
+        function = re.search(r'^def wendy_password\(d\):\n((?:    .*\n)+)', recipe, re.M)[1]
+        password = re.findall(r"^    return '([^']*)'$", function, re.M)[-1]
         self.assertEqual(password, '*')
         subprocess.run(['useradd', '-m', '-p', password, 'wendy'], check=True)
         self.addCleanup(subprocess.run, ['userdel', '-r', 'wendy'],
