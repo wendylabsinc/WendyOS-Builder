@@ -33,10 +33,11 @@ WENDYOS_DEBUG_FEATURES ?= " \
 IMAGE_FEATURES += "${@oe.utils.ifelse(d.getVar('WENDYOS_DEBUG') == '1', d.getVar('WENDYOS_DEBUG_FEATURES'), '')}"
 
 # Local interactive login is an attack surface on a product device, so every
-# getty is disabled by default and each console type is separately opt-in. No
-# login implies opening root: credentials are a separate concern — root stays
-# locked (root:*: on every image via zap_empty_root_password); log in as the
-# wendy user; sudo asks for that user's password. bootstrap.sh --debug and the CI PR
+# getty is disabled by default and each console type is separately opt-in. A
+# login prompt does not open root: root stays locked (root:*: on every image via
+# zap_empty_root_password), and wendy has no password until one is set on the
+# device. Only WENDYOS_CONSOLE_AUTOLOGIN = "1" opens a root shell on these
+# consoles (enable_console_autologin below). bootstrap.sh --debug and the CI PR
 # profile turn both logins on; nightly and release builds keep both off.
 #
 #   getty@ + autovt@ (+ logind auto-VTs)       -> monitor/keyboard VT login
@@ -507,7 +508,6 @@ BUILDCFG_VARS += " \
     WENDYOS_DEBUG_UART \
     WENDYOS_ENABLE_UART_LOGIN \
     WENDYOS_ENABLE_VT_LOGIN \
-    WENDYOS_CONSOLE_AUTOLOGIN \
     WENDYOS_SSHD \
     WENDYOS_USB_GADGET \
     WENDYOS_USB_NET_MODE \
@@ -516,7 +516,6 @@ BUILDCFG_VARS += " \
     WENDYOS_UPDATE_BOOTLOADER \
     WENDYOS_NVIDIA_DGPU \
     WENDYOS_BUILD_VERSION \
-    WENDYOS_BUILD_KIND \
     WENDYOS_BUILD_COMMIT \
     "
 
