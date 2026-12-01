@@ -11,9 +11,10 @@ WENDYOS_MDNS_INTERFACES = ""
 # (qemu -nographic), so the serial console is the only way in before sshd is up,
 # and there is no physical console to protect. Root stays locked, and wendy has
 # no password until one is set on the device, so the prompt lets no one in before
-# that. WENDYOS_CONSOLE_AUTOLOGIN = "1" (debug builds) opens a root shell here
-# instead. Set to "0" to match the hardware fleet's default of no interactive
-# login at all.
+# that. A local debug build sets the password "wendy" instead.
+# WENDYOS_CONSOLE_AUTOLOGIN = "1" (CI pull-request builds) opens a root shell
+# here instead. Set to "0" to match the hardware fleet's default of no
+# interactive login at all.
 WENDYOS_ENABLE_UART_LOGIN ?= "1"
 
 # Two knobs worth knowing about are deliberately NOT defaulted here — the machine

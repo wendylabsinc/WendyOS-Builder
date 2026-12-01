@@ -27,13 +27,26 @@ WENDY_GROUPS = "dialout,video,audio,users"
 WENDY_GROUPS:x86-wendyos = "dialout,video,audio,users,render"
 GROUPADD_PARAM:${PN}:x86-wendyos = "-r render"
 
-# Images must not contain a shared login credential, including debug images.
+# Hash of "wendy": openssl passwd -6 -salt 5ixFr0sKRtsKKKhY wendy
+# The $ signs are escaped because the useradd class puts the value inside
+# double quotes in a shell script.
+WENDY_DEBUG_HASH = "\$6\$5ixFr0sKRtsKKKhY\$5SyCVB9y95JEITWZ8AMcMCrMF4Rvq97ymUjEoUCBKfTl7vWHjTLEboowxWF6hIJgBUMOnJQfeIRPPwYCUaIwm."
+
+# Images must not contain a shared login credential. Only a local debug build
+# (WENDYOS_BUILD_KIND "local" and WENDYOS_DEBUG "1") gives wendy a password.
+# CI debug builds (pr, nightly) do not.
+# '*' means no password is set; passwd -l marks a set one with '!'.
+# tests/local-credentials reads the default from the last return line below.
+def wendy_password(d):
+    if d.getVar('WENDYOS_BUILD_KIND') == 'local' and d.getVar('WENDYOS_DEBUG') == '1':
+        return d.getVar('WENDY_DEBUG_HASH')
+    return '*'
+
 # An authenticated administrator can provision a unique password with passwd;
 # the target shadow/PAM stack enforces the password quality policy.
-# '*' means no password is set; passwd -l marks a set one with '!'.
 # useradd -m creates /home/wendy on the rootfs; on Tegra, the first-boot service
 # in wendyos-user-data-setup re-initializes it from persistent storage (/data/home)
-USERADD_PARAM:${PN} = "-m -d /home/wendy -s /bin/bash -G ${WENDY_GROUPS} -p '*' wendy"
+USERADD_PARAM:${PN} = "-m -d /home/wendy -s /bin/bash -G ${WENDY_GROUPS} -p '${@wendy_password(d)}' wendy"
 
 SYSTEMD_SERVICE:${PN}-data-setup = "wendyos-user-setup.service"
 SYSTEMD_AUTO_ENABLE:${PN}-data-setup = "enable"
