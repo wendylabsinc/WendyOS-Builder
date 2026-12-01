@@ -118,10 +118,10 @@ log_info "Setting up persistent /etc bind mounts from /data"
 # PHASE 0: put back what a /data encryption conversion carried across the wipe.
 #
 # Converting /data to LUKS destroys it, so wendyos-data.sh copies the device
-# identity, the saved network connections and the agent's cloud enrollment to
-# /config first. Without this the device comes back with a new uuid and a new
-# name, a stranger to the fleet, no longer enrolled, and with no way onto the
-# network.
+# identity, the saved network connections, the agent's cloud enrollment and the
+# writable layer of the /etc overlay to /config first. Without this the device
+# comes back with a new uuid and a new name, a stranger to the fleet, no longer
+# enrolled, and with no way onto the network.
 #
 # It has to run here, before Phase 1, and before the uuid and name generators
 # this unit is ordered Before=, so the files are under /data/etc before
@@ -152,7 +152,23 @@ then
 
     # -v so the journal names every file, which is the only record that the
     # device kept its identity across the conversion.
-    if tar -C /data -xpvf "${BACKUP_TAR}" --skip-old-files
+    #
+    # --xattrs and --xattrs-include are for the /etc overlay's layer, which the
+    # archive also carries. The overlay records a folder that was deleted and
+    # made again in the attribute trusted.overlay.opaque, and a renamed folder
+    # in trusted.overlay.redirect. Without them the restore brings back image
+    # files the owner deleted and empties a folder the owner renamed. GNU tar
+    # 1.35 with --xattrs sets only user.* attributes on restore, unless
+    # --xattrs-include names others (xattrs_kw_included in tar's
+    # src/xattrs.c). Setting trusted.* attributes needs root with
+    # CAP_SYS_ADMIN, which this unit has. Tested on a Thor on 2026-11-30 with a
+    # throwaway overlay: without these options a deleted file came back and a
+    # renamed folder lost its contents. With them the restored layer matched
+    # the original.
+    #
+    # This runs before systemd-confext lays the overlay (10-data.conf orders
+    # it after this unit), so the layer is written while no overlay uses it.
+    if tar -C /data -xpvf "${BACKUP_TAR}" --skip-old-files --xattrs --xattrs-include='trusted.overlay.*'
     then
         # Only the archive goes. The directory stays for whatever else comes
         # to live on /config/backup.

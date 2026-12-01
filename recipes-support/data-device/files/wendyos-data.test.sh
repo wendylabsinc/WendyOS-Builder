@@ -69,7 +69,7 @@ if [ "${1:-}" != "--inside" ]; then
     exec docker run --rm --privileged \
         -v "${SCRIPT_DIR}/wendyos-data.test.sh:/test/wendyos-data.test.sh:ro" \
         -v "${under_test}:/test/wendyos-data.sh:ro" \
-        alpine:3 sh -c 'apk add -q bash coreutils e2fsprogs e2fsprogs-extra parted util-linux \
+        alpine:3 sh -c 'apk add -q bash coreutils e2fsprogs e2fsprogs-extra parted tar util-linux \
             && exec bash /test/wendyos-data.test.sh --inside'
 fi
 
