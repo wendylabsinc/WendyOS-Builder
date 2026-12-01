@@ -1,0 +1,44 @@
+# A number must never change once it has shipped. A device keeps its files
+# across updates, and with the /etc overlay it also keeps its own
+# /etc/passwd and /etc/group. A changed number would give those files to
+# the wrong account.
+# A new name gets the next free number from 950.
+# audio is a base system group with number 29. It is listed because the
+# pulseaudio recipe asks to create it, and the build stops on any group
+# missing from the table.
+audio:x:29:
+
+# The arduino-router recipe asks for 880 itself, so it must stay 880.
+arduino-router:x:880:
+jtop:x:950:
+pcscd:x:951:
+polkitd:x:952:
+rpcuser:x:953:
+sshd:x:954:
+
+# avahi-autoipd and pulse are made by packages that no image installs.
+# The build still needs a number for them, because it checks every
+# package of a recipe, not only the installed ones.
+avahi-autoipd:x:955:
+pulse:x:956:
+
+gpio:x:957:
+spi:x:958:
+i2c:x:959:
+fastrpc:x:960:
+dmaheap:x:961:
+systemd-network:x:986:
+systemd-timesync:x:987:
+systemd-resolve:x:988:
+systemd-coredump:x:989:
+empower:x:990:
+systemd-journal:x:991:
+tss:x:992:
+rtkit:x:993:
+rpc:x:994:
+messagebus:x:995:
+debug:x:996:
+pipewire:x:997:
+avahi:x:998:
+render:x:999:
+wendy:x:1000:
