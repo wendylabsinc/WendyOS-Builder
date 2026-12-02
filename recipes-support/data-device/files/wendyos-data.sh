@@ -83,13 +83,15 @@ RECORD_MNT=/run/wendyos-data-record
 RECORD_NAME=.encryption
 
 # What the conversion carries across the wipe, as paths RELATIVE to /data.
-# A conversion destroys everything on /data, and these few files are what make
-# the device itself: the uuid and the name the fleet knows it by, the owner's
-# saved network connections, and the agent's cloud enrollment (device private
-# key, certificates, provisioning.json, and the hostname set by `wendy device
+# A conversion destroys everything on /data. The list keeps what makes the
+# device itself: the uuid and the name the fleet knows it by, the owner's saved
+# network connections, and the agent's cloud enrollment (device private key,
+# certificates, provisioning.json, and the hostname set by `wendy device
 # rename`). Without them the device comes back a stranger with no way onto the
 # network. Without the enrollment alone it keeps its uuid and name but is no
-# longer enrolled, and its cloud asset is orphaned.
+# longer enrolled, and its cloud asset is orphaned. The list also keeps every
+# other change made to /etc on the device, through the /etc overlay's layer
+# (below).
 #
 # They go to /config, which survives the wipe, and setup-etc-binds.sh puts them
 # back on the next boot and then drops the archive. Adding an entry is one line
@@ -97,6 +99,13 @@ RECORD_NAME=.encryption
 # list must cover what setup-etc-binds.sh binds from /data: the uuid and name
 # in /etc/wendyos, the NetworkManager connections, and /etc/wendy-agent. A new
 # bind there needs a matching entry here.
+#
+# The list must also cover the writable layer of the /etc overlay
+# (etc-overlay), which holds every other change to /etc: a password set on the
+# device, its SSH host keys, and so on. Only etc-overlay/etc, not the folder
+# around it. systemd keeps the overlay's work folder beside the layer, in
+# etc-overlay/.systemd-etc-workdir, and the kernel empties that folder at every
+# mount, so it holds nothing worth carrying.
 #
 # The archive on /config is not encrypted. The device key and the Wi-Fi
 # passwords sit there in plain form until the next boot restores and deletes
@@ -106,7 +115,8 @@ PRESERVE_ITEMS="\
 etc/wendyos/device-uuid \
 etc/wendyos/device-name \
 etc/NetworkManager/system-connections \
-etc/wendy-agent"
+etc/wendy-agent \
+etc-overlay/etc"
 
 # ONE ARCHIVE, not a mirrored copy of the tree, because /config is FAT32 and
 # FAT can hold neither of the two things that matter here. Measured on a Thor:
@@ -1599,13 +1609,23 @@ preserve_identity() {
     # the status file (C17). A torn archive can only be left by a power cut,
     # and a power cut here is before the wipe, so /data is still intact and the
     # next boot writes the archive again from the original.
+    #
+    # --xattrs is for the /etc overlay's layer. The overlay records a deleted
+    # image file as a character device with number 0/0, and tar keeps those
+    # without any option. But it records a folder that was deleted and made
+    # again in the attribute trusted.overlay.opaque, and a renamed folder in
+    # trusted.overlay.redirect (systemd mounts the overlay with
+    # redirect_dir=on). Plain tar drops both. A restore would then bring back
+    # image files the owner deleted, and empty a folder the owner renamed. GNU
+    # tar 1.35 with --xattrs stores every attribute when it packs. Which ones it
+    # sets again is decided by the restore in setup-etc-binds.sh.
     if [ "$#" -gt 0 ]; then
         if ! mkdir -p "$PRESERVE_DIR" 2>/dev/null; then
             _why="could not create $PRESERVE_DIR"
         # stderr deliberately NOT suppressed: tar says nothing on success, and
         # when it fails its own message is the only clue why a device was
         # refused encryption.
-        elif ! tar -C "$PRESERVE_MNT" -cf "$PRESERVE_TAR" "$@"; then
+        elif ! tar -C "$PRESERVE_MNT" --xattrs -cf "$PRESERVE_TAR" "$@"; then
             _why="could not write $PRESERVE_TAR"
         fi
     fi

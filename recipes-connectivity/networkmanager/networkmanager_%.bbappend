@@ -12,6 +12,7 @@ SRC_URI += " \
     file://99-interface-metrics.conf \
     file://50-wendy-local-mesh.conf \
     file://30-connectivity.conf \
+    file://30-hostname-mode.conf \
     file://wendyos-dhcp-ntp.sh \
     "
 
@@ -77,14 +78,20 @@ do_install:append() {
         > ${D}${nonarch_libdir}/NetworkManager/system-connections/usb-gadget.nmconnection
     chmod 0600 ${D}${nonarch_libdir}/NetworkManager/system-connections/usb-gadget.nmconnection
 
+    # Under /usr/lib, not /etc: an old copy of an /etc file kept on /data
+    # cannot hide a later image's version of this one. NetworkManager reads
+    # this folder first, so a hostname-mode set in /etc still wins.
+    install -d ${D}${nonarch_libdir}/NetworkManager/conf.d
+    install -m 0644 ${UNPACKDIR}/30-hostname-mode.conf ${D}${nonarch_libdir}/NetworkManager/conf.d/30-hostname-mode.conf
+
     # Hand Ethernet DHCP NTP servers to timesyncd
     install -D -m 0755 ${UNPACKDIR}/wendyos-dhcp-ntp.sh \
         ${D}${nonarch_libdir}/NetworkManager/dispatcher.d/50-wendyos-dhcp-ntp
 }
 
 # Make sure our config files are packaged
-# Note: usb-gadget.nmconnection and the dispatcher script are already covered
-# by upstream FILES:${PN}-daemon
+# Note: usb-gadget.nmconnection, the dispatcher script and 30-hostname-mode.conf
+# are already covered by upstream FILES:${PN}-daemon
 FILES:${PN} += " \
     ${sysconfdir}/NetworkManager/NetworkManager.conf \
     ${sysconfdir}/NetworkManager/conf.d/00-manage-usb0.conf \

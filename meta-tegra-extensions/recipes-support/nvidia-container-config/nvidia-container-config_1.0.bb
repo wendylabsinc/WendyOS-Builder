@@ -44,9 +44,6 @@ do_install() {
     # Install udev rules for GPU device permissions (z- prefix ensures it runs last)
     install -d ${D}${sysconfdir}/udev/rules.d
     install -m 0644 ${UNPACKDIR}/99-z-nvidia-tegra.rules ${D}${sysconfdir}/udev/rules.d/
-
-    # Create directory for CUDA environment file
-    install -d ${D}${sysconfdir}/default
 }
 
 FILES:${PN} += "${sysconfdir}/nvidia-container-runtime/host-files-for-container.d/l4t.csv"

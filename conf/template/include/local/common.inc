@@ -79,9 +79,17 @@ WENDYOS_SSHD ??= "0"
 # both off. Otherwise enable either one in local.conf or board config.
 # UART/serial = serial-getty@ + console-getty on serial-console boards;
 # VT = getty@ + autovt@ (+ console-getty on x86, where /dev/console is tty0).
-# Root is never opened — log in as the wendy user (sudo asks for its password).
+# The login prompt does not open root: root is locked, and wendy has no password
+# until one is set on the device. A local debug build (WENDYOS_BUILD_KIND
+# "local" and WENDYOS_DEBUG "1") is the exception: wendy has the password
+# "wendy" there. Only WENDYOS_CONSOLE_AUTOLOGIN below opens a root shell.
 WENDYOS_ENABLE_UART_LOGIN ??= "0"
 WENDYOS_ENABLE_VT_LOGIN ??= "0"
+
+# CI pull-request builds only: the consoles enabled above open a root shell with
+# no login. The build fails without WENDYOS_DEBUG = "1" and one login above, and
+# on any build whose WENDYOS_BUILD_KIND is not "pr", local builds included.
+WENDYOS_CONSOLE_AUTOLOGIN ??= "0"
 
 # Build provenance stamped into the image (boot screen /etc/issue + /etc/wendyos/commit).
 # CI overrides these in auto.conf per build: VERSION is the release/nightly/PR tag
@@ -89,3 +97,6 @@ WENDYOS_ENABLE_VT_LOGIN ??= "0"
 # fall back to DISTRO_VERSION and an empty commit.
 WENDYOS_BUILD_VERSION ??= "${DISTRO_VERSION}"
 WENDYOS_BUILD_COMMIT ??= ""
+# What produced the image: CI stamps pr, nightly or release. A local build has
+# the same version as a release, so only this tells them apart.
+WENDYOS_BUILD_KIND ??= "local"

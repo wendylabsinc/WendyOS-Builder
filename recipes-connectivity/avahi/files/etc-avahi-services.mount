@@ -1,0 +1,24 @@
+# avahi reads its service files from /etc/avahi/services. This unit puts a
+# folder from /run over it, so nothing written there is kept on /data by the
+# writable /etc overlay. systemd creates /run/avahi-services if it is missing.
+# The tmpfiles.d file wendyos-avahi-services.conf fills it at each boot.
+#
+# Keep systemd's default dependencies (After=local-fs-pre.target and
+# Before=local-fs.target). Do not add DefaultDependencies=no, unlike the
+# var-lib-*.mount units of this layer. systemd-confext runs after
+# local-fs.target. When it lays the overlay over /etc, it moves the mounts
+# already under /etc on top of it. A bind made while the overlay is being laid
+# would end up hidden under it. Before=systemd-confext.service states that
+# order in this unit.
+[Unit]
+Description=Avahi service files in /run, over /etc/avahi/services
+Before=systemd-confext.service
+
+[Mount]
+What=/run/avahi-services
+Where=/etc/avahi/services
+Type=none
+Options=bind
+
+[Install]
+WantedBy=local-fs.target
