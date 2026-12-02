@@ -26,9 +26,6 @@
 # requires this same file, so requiring it here too is idempotent.
 require conf/distro/include/wendyos-rootfs-size.inc
 
-# sshd on: a VM is a developer target and there is no serial cable to fall back on.
-WENDYOS_SSHD:vm-wendyos ?= "1"
-
 # kernel-image puts /boot/${KERNEL_IMAGETYPE} (bzImage on x86_64, Image on arm64)
 # INSIDE the rootfs so GRUB can load the kernel from the selected A/B slot's own
 # /boot (vm-grubAB-x64.cfg / vm-grubAB-aa64.cfg),

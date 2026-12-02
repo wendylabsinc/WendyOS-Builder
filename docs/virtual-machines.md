@@ -74,8 +74,9 @@ Useful options:
 The `wendy` password is locked on a fresh image. See
 [local credentials](security-local-credentials.md) for how one is provisioned.
 An image built with `bootstrap.sh --debug` has the password `wendy` instead.
-Log in as `wendy` on the serial console, or over SSH on the forwarded port the
-script prints (2222 by default). VM images turn on both by default:
+Log in as `wendy` on the serial console. An image built with
+`WENDYOS_SSHD = "1"`, which `bootstrap.sh --debug` sets, also takes SSH on the
+forwarded port the script prints (2222 by default):
 
 ```bash
 ssh -p 2222 wendy@localhost

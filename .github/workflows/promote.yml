@@ -29,7 +29,7 @@ on:
         required: false
         default: false
       sshd:
-        description: "Enable SSH server in the release build (WENDYOS_SSHD)."
+        description: "Enable SSH server in the release build (WENDYOS_SSHD). Needs debug ticked too."
         type: boolean
         required: false
         default: false
@@ -64,10 +64,20 @@ jobs:
 
       - name: Resolve nightly commit
         env:
+          DEBUG_FLAG: ${{ inputs.debug }}
+          SSHD_FLAG: ${{ inputs.sshd }}
           SOURCE_NIGHTLY: ${{ inputs.source_nightly }}
           VERSION_INPUT: ${{ inputs.version }}
         run: |
           set -euo pipefail
+          # The image build refuses SSH without debug. Stop here, before the
+          # tag and the GitHub release exist.
+          if [[ "$SSHD_FLAG" == "true" && "$DEBUG_FLAG" != "true" ]]
+          then
+            echo "ERROR: sshd needs debug: the image build refuses WENDYOS_SSHD without WENDYOS_DEBUG."
+            exit 1
+          fi
+
           git fetch --tags --quiet
 
           # Main's own states: a feature commit merged with a merge commit is

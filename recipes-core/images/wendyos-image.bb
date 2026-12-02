@@ -438,9 +438,14 @@ ROOTFS_POSTPROCESS_COMMAND += "check_data_ordering"
 # Set WENDYOS_ENABLE_PACKAGE_MANAGEMENT = "1" in local.conf or distro to enable.
 IMAGE_FEATURES += "${@bb.utils.contains('WENDYOS_ENABLE_PACKAGE_MANAGEMENT', '1', 'package-management', '', d)}"
 
-# OpenSSH server (sshd). Controlled by WENDYOS_SSHD (default: "0").
-# Set WENDYOS_SSHD = "1" in local.conf to include sshd in the image.
+# WENDYOS_SSHD = "1" adds the OpenSSH server (sshd). It is off by default and
+# is for debug builds only.
 IMAGE_FEATURES += "${@oe.utils.ifelse(d.getVar('WENDYOS_SSHD') == '1', 'ssh-server-openssh', '')}"
+
+python () {
+    if d.getVar('WENDYOS_SSHD') == '1' and d.getVar('WENDYOS_DEBUG') != '1':
+        bb.fatal('WENDYOS_SSHD = "1" needs WENDYOS_DEBUG = "1": the SSH server is for debug images only')
+}
 
 # Common packages for all machines
 IMAGE_INSTALL:append = " \
