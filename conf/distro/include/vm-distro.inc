@@ -2,11 +2,10 @@
 # Required from wendyos.conf when MACHINEOVERRIDES contains "vm-wendyos".
 
 # No firmware-update, USB-gadget or GPU story in a VM.
-# These four are read by nothing on the VM path, but all four are in
-# wendyos-image.bb's BUILDCFG_VARS, so setting them keeps the build banner
-# truthful (the distro otherwise defaults WENDYOS_UPDATE_BOOTLOADER to "1", which
-# would be a lie for a VM). WENDYOS_EFI_DEBUG is deliberately NOT set: it is
-# Tegra-only and is not even in BUILDCFG_VARS, so a value here would be dead text.
+# The build banner lists these three (BUILDCFG_VARS in wendyos.conf). Setting
+# them here keeps it true for a VM: the distro default for
+# WENDYOS_UPDATE_BOOTLOADER is "1". WENDYOS_EFI_DEBUG is not set: only Jetson
+# reads it, and the banner does not list it.
 WENDYOS_UPDATE_BOOTLOADER ?= "0"
 WENDYOS_USB_GADGET ?= "0"
 WENDYOS_NVIDIA_DGPU ?= "0"
