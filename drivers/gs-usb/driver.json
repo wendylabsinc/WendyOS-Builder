@@ -1,0 +1,9 @@
+{
+  "name": "gs-usb",
+  "version": "6.8.12",
+  "summary": "USB-CAN adapters (candleLight / CANable / Geschwister Schneider, 1d50:606f) for Jetson AGX Thor",
+  "license": "GPL-2.0-only",
+  "devices": ["jetson-agx-thor"],
+  "source": { "local": "." },
+  "modules_load": ["gs_usb"]
+}
