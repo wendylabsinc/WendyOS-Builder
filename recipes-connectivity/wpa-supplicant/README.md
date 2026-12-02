@@ -90,7 +90,7 @@ sh wpa-supplicant/wendyos-nan.test.sh
 sh wpa-supplicant/wendyos-nan-stop.test.sh
 python3 wpa-supplicant/wendyos-nan-lifecycle.test.py -v
 shellcheck wpa-supplicant/wendyos-nan wpa-supplicant/*.test.sh
-# After applying all six patches to the pinned source:
+# After applying the recipe's patches to the pinned source:
 python3 wpa-supplicant/wendyos-nan-parent.test.py /path/to/wpa_supplicant-2.12
 ```
 
@@ -117,8 +117,8 @@ of the complete radio exchange. It also checks malformed input and the stricter
 Response/Confirm handling. The patch fixes an inherited cleanup bug in the NAN
 test harness so the full module suite can finish.
 
-To run this regression and the upstream module suite on Linux, apply all six
-patches to a disposable copy of the pinned source. Install a C toolchain,
+To run this regression and the upstream module suite on Linux, apply the
+recipe's patches to a disposable copy of the pinned source. Install a C toolchain,
 pkg-config, Python 3, and the OpenSSL, libnl-3 and libnl-genl-3 development packages
 (`build-essential pkg-config python3 libssl-dev libnl-3-dev libnl-genl-3-dev libnl-route-3-dev libdbus-1-dev`
 on Debian/Ubuntu). From this README's directory, run:
