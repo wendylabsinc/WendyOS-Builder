@@ -1,0 +1,106 @@
+From: Wendy Labs <engineering@wendy.dev>
+Subject: [PATCH] NAN: refresh idle peer availability after a restart
+
+Upstream-Status: Pending
+
+IQ9 keeps its NAN management address when rebooted but restarts the
+availability sequence. Peers can indefinitely reuse a stale schedule if
+they already saw a higher sequence before the reboot.
+
+Keep the existing sequence check while a peer has a data path or is
+negotiating one. When the peer is idle, allow a valid advertisement to
+refresh its cached availability after a restart. Test that a lower
+sequence is ignored during setup and accepted after clearing the setup.
+
+diff --git a/src/nan/nan.c b/src/nan/nan.c
+index 92ab420..ede4652 100644
+--- a/src/nan/nan.c
++++ b/src/nan/nan.c
+@@ -1145,12 +1145,15 @@ static int nan_avail_info(struct nan_data *nan, struct nan_peer *peer,
+ 	avail_attr = (const struct nan_avail *) attr->ptr;
+ 
+ 	/*
+-	 * The sequence ID may wrap around, so if the received sequence iD is
+-	 * much smaller than the sequence ID of the last update, assume it has
+-	 * wrapped around and accept the new schedule. Otherwise, ignore it as
+-	 * an old schedule.
++	 * A peer can restart NAN with the same NMI and advertise a fresh
++	 * schedule under a reused sequence ID. Keep sequence ordering while
++	 * an NDP uses the cached schedule. Once all paths and setup are gone,
++	 * let the next valid advertisement refresh it.
++	 *
++	 * A much lower sequence ID still counts as wraparound.
+ 	 */
+-	if (!dl_list_empty(&peer->info.avail_entries) &&
++	if ((!dl_list_empty(&peer->ndps) || peer->ndp_setup.ndp) &&
++	    !dl_list_empty(&peer->info.avail_entries) &&
+ 	    peer->info.seq_id >= avail_attr->seq_id &&
+ 	    peer->info.seq_id - avail_attr->seq_id < 128) {
+ 		wpa_printf(MSG_DEBUG,
+diff --git a/src/nan/nan_module_tests.c b/src/nan/nan_module_tests.c
+index 32399ae..c172ba9 100644
+--- a/src/nan/nan_module_tests.c
++++ b/src/nan/nan_module_tests.c
+@@ -1215,6 +1215,40 @@ static int nan_test_iteration_done(struct nan_test_global *global)
+ }
+ 
+ 
++static int nan_test_refresh_restarted_peer(struct nan_device *sub)
++{
++	/* An Availability attribute in the same format as discovery uses. */
++	u8 avail[] = {
++		0x12, 0x0c, 0x00, 0x02, 0x20, 0x00, 0x07, 0x00,
++		0x1a, 0x00, 0x11, 0x51, 0xff, 0x07, 0x00,
++	};
++	struct nan_peer *peer = nan_get_peer(sub->nan, g_pub_nmi);
++	struct nan_ndp pending = { 0 };
++	int ret;
++
++	if (!peer ||
++	    nan_parse_device_attrs(sub->nan, peer, avail, sizeof(avail)) ||
++	    peer->info.seq_id != 2)
++		return -1;
++
++	/* An older advertisement must still be ignored during setup. */
++	avail[3] = 1;
++	peer->ndp_setup.ndp = &pending;
++	ret = nan_parse_device_attrs(sub->nan, peer, avail, sizeof(avail));
++	peer->ndp_setup.ndp = NULL;
++	if (ret || peer->info.seq_id != 2)
++		return -1;
++
++	/* An idle peer can reboot with its sequence ID reset. */
++	if (nan_parse_device_attrs(sub->nan, peer, avail, sizeof(avail)) ||
++	    peer->info.seq_id != 1)
++		return -1;
++
++	wpa_printf(MSG_INFO, "NAN restarted peer availability regression: PASS");
++	return 0;
++}
++
++
+ /**
+  * nan_test_run - Run the NAN tests
+  * Iterates over all tests cases and for each test case initializes the global
+@@ -1225,6 +1259,7 @@ static int nan_test_run(void)
+ 	struct nan_test_global global;
+ 	const struct nan_test_case *curr_tc;
+ 	bool all_failed = false;
++	bool restarted_peer_tested = false;
+ 
+ 	while ((curr_tc = nan_test_case_get_next())) {
+ 		struct nan_device *sub;
+@@ -1248,6 +1283,13 @@ static int nan_test_run(void)
+ 			failed = true;
+ 			continue;
+ 		}
++		if (!restarted_peer_tested) {
++			if (nan_test_refresh_restarted_peer(sub)) {
++				nan_test_global_deinit(&global);
++				return -1;
++			}
++			restarted_peer_tested = true;
++		}
+ 
+ 		for (i = 0; i < sub->conf->n_ndps; i++) {
+ 			int ret = nan_test_ndp_request(sub, g_pub_nmi);

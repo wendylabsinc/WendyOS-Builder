@@ -12,6 +12,7 @@ SRC_URI += " \
     file://0005-control-interface-parent-radio.patch \
     file://0006-NAN-accept-unselected-NDC-in-Request.patch \
     file://0007-NAN-retry-unacknowledged-open-NDP-tx.patch \
+    file://0008-NAN-refresh-idle-peer-availability-after-restart.patch \
     file://wendyos-nan \
     file://wendyos-nan-control.conf \
     "
