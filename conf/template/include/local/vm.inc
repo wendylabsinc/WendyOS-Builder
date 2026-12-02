@@ -8,7 +8,7 @@ WENDYOS_USB_GADGET = "0"
 WENDYOS_MDNS_INTERFACES = ""
 
 # Console login on the serial port. The VM is normally run headless
-# (qemu -nographic), so the serial console is the only way in before sshd is up,
+# (qemu -nographic), so without sshd the serial console is the only login,
 # and there is no physical console to protect. Root stays locked, and wendy has
 # no password until one is set on the device, so the prompt lets no one in before
 # that. A local debug build sets the password "wendy" instead.

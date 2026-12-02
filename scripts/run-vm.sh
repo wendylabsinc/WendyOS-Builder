@@ -526,6 +526,7 @@ main() {
     fi
 
     info "SSH:       ssh -p ${SSH_PORT} wendy@localhost"
+    info "           (only on an image built with WENDYOS_SSHD = \"1\")"
     info "           (no default password: see docs/security-local-credentials.md)"
     info ""
     success "Starting ${NAME} (${CPUS} vCPU, ${MEMORY} MB, ${accel})."

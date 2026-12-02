@@ -858,7 +858,7 @@ In `build/conf/local.conf`:
 - `WENDYOS_DEBUG` - Enable debug packages (default: 0)
 - `WENDYOS_CONSOLE_AUTOLOGIN` - Open a root shell without a login on the enabled serial console and screen; CI pull-request builds only (default: 0; see [local credentials](docs/security-local-credentials.md))
 - `WENDYOS_DEBUG_UART` - Enable UART debug output (default: 0)
-- `WENDYOS_SSHD` - Include OpenSSH server (`sshd`) in the image (default: 0; set to `1` to enable sshd)
+- `WENDYOS_SSHD` - Include OpenSSH server (`sshd`) in the image (default: 0; `1` needs `WENDYOS_DEBUG = "1"`, or the build fails)
 - `WENDYOS_USB_GADGET` - Enable USB gadget mode (default: 0)
 - `WENDYOS_PERSIST_JOURNAL_LOGS` - Persist logs to storage (default: 0)
 - `WENDYOS_GAME_CONTROLLER` - Guarantee the native game-controller kernel interfaces (default: 1; see [`docs/game-controller-support.md`](docs/game-controller-support.md))
@@ -1159,8 +1159,9 @@ firmware, and selects a CPU model the image can actually run on.
 The `wendy` password is locked on a fresh image; see
 [local credentials](docs/security-local-credentials.md) for how one is
 provisioned. An image built with `bootstrap.sh --debug` has the password
-`wendy` instead. Log in on the serial console, or over SSH on the forwarded
-port the script prints (2222 by default):
+`wendy` instead. Log in on the serial console. An image built with
+`WENDYOS_SSHD = "1"`, which `bootstrap.sh --debug` sets, also takes SSH on the
+forwarded port the script prints (2222 by default):
 
 ```bash
 ssh -p 2222 wendy@localhost

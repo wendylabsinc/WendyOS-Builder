@@ -41,7 +41,7 @@ on:
         required: false
         default: false
       sshd:
-        description: "Enable WENDYOS_SSHD (SSH server) on all devices. Must be set explicitly — not auto-enabled on nightly builds."
+        description: "Enable WENDYOS_SSHD (SSH server) on all devices. Must be set explicitly — not auto-enabled on nightly builds. Needs WENDYOS_DEBUG: on a release build, set debug too."
         type: boolean
         required: false
         default: false
@@ -530,6 +530,7 @@ jobs:
       - name: Enable SSH when explicitly requested
         # SSH is disabled by default (WENDYOS_SSHD ??= "0" in common.inc).
         # Pass inputs.sshd = true on workflow_dispatch or promote.yml to opt in.
+        # The image build refuses it without WENDYOS_DEBUG = "1".
         if: inputs.sshd == true
         run: |
           {
