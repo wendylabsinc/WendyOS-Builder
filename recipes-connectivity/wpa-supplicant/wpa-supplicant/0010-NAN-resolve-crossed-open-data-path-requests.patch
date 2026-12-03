@@ -1,0 +1,278 @@
+Subject: [PATCH] NAN: resolve crossed open data-path requests
+
+Two peers may both have an outgoing Request pending and ignore the
+other Request until a timeout. Use the same NMI order as discovery to
+settle an open request for the same service. Preserve established paths
+and reject TX status for a request the peer has already replaced.
+
+Upstream-Status: Pending
+---
+diff --git a/src/nan/nan.c b/src/nan/nan.c
+--- a/src/nan/nan.c
++++ b/src/nan/nan.c
+@@ -23,9 +23,6 @@
+ 
+ static void nan_peer_state_timeout(void *eloop_ctx, void *timeout_ctx);
+ static void nan_idle_period_timeout(void *eloop_ctx, void *timeout_ctx);
+-static void nan_ndp_disconnected(struct nan_data *nan, struct nan_peer *peer,
+-				 enum nan_reason reason,
+-				 bool locally_generated);
+ static void nan_set_peer_timeout(struct nan_data *nan, struct nan_peer *peer,
+ 				 unsigned int sec, unsigned int usec);
+ static int nan_action_send(struct nan_data *nan, struct nan_peer *peer,
+@@ -2106,9 +2103,8 @@
+ }
+ 
+ 
+-static void nan_ndp_disconnected(struct nan_data *nan, struct nan_peer *peer,
+-				 enum nan_reason reason,
+-				 bool locally_generated)
++void nan_ndp_disconnected(struct nan_data *nan, struct nan_peer *peer,
++			  enum nan_reason reason, bool locally_generated)
+ {
+ 	const u8 *local_ndi, *peer_ndi;
+ 	struct nan_ndp_id ndp_id;
+@@ -2507,22 +2503,18 @@
+ }
+ 
+ 
+-static void nan_retry_open_ndp_tx(struct nan_data *nan, struct nan_peer *peer,
+-				  const struct ieee80211_mgmt *mgmt,
+-				  size_t len, enum nan_subtype subtype)
+-{
+-	struct nan_ndp_setup *setup = &peer->ndp_setup;
+-	bool request = subtype == NAN_SUBTYPE_DATA_PATH_REQUEST;
+-	bool *retried = request ? &setup->retried_open_request :
+-		&setup->retried_open_tx;
++static bool nan_ndp_tx_matches_setup(struct nan_data *nan,
++				     const struct nan_ndp_setup *setup,
++				     const struct ieee80211_mgmt *mgmt,
++				     size_t len)
++{
+ 	const struct ieee80211_ndp *attr;
+ 	struct nan_msg msg;
+ 	size_t attr_len;
+ 	bool matches;
+-	int ret;
+-
+-	if ((*retried && !request) || nan_parse_naf(nan, mgmt, len, &msg))
+-		return;
++
++	if (!setup->ndp || nan_parse_naf(nan, mgmt, len, &msg))
++		return false;
+ 
+ 	if (msg.attrs.ndpe_len) {
+ 		attr = (const struct ieee80211_ndp *) msg.attrs.ndpe;
+@@ -2537,7 +2529,22 @@
+ 		attr->dialog_token == setup->dialog_token &&
+ 		ether_addr_equal(attr->initiator_ndi, setup->ndp->init_ndi);
+ 	nan_attrs_clear(nan, &msg.attrs);
+-	if (!matches)
++	return matches;
++}
++
++
++static void nan_retry_open_ndp_tx(struct nan_data *nan, struct nan_peer *peer,
++				  const struct ieee80211_mgmt *mgmt,
++				  size_t len, enum nan_subtype subtype)
++{
++	struct nan_ndp_setup *setup = &peer->ndp_setup;
++	bool request = subtype == NAN_SUBTYPE_DATA_PATH_REQUEST;
++	bool *retried = request ? &setup->retried_open_request :
++		&setup->retried_open_tx;
++	int ret;
++
++	if (!request &&
++	    (*retried || !nan_ndp_tx_matches_setup(nan, setup, mgmt, len)))
+ 		return;
+ 
+ 	if (*retried) {
+@@ -2591,6 +2598,11 @@
+ 	}
+ 
+ 	subtype = mgmt->u.action.u.naf.subtype;
++
++	/* A Request TX status can arrive after yielding to the peer. */
++	if (subtype == NAN_SUBTYPE_DATA_PATH_REQUEST &&
++	    !nan_ndp_tx_matches_setup(nan, &peer->ndp_setup, mgmt, data_len))
++		return 0;
+ 
+ 	/* Retry once without advancing the state. If a frame reached the
+ 	 * peer and only its ACK was lost, normal receive processing can
+diff --git a/src/nan/nan_i.h b/src/nan/nan_i.h
+--- a/src/nan/nan_i.h
++++ b/src/nan/nan_i.h
+@@ -722,6 +722,8 @@
+ int nan_ndp_add_ndp_attr(struct nan_data *nan, struct nan_peer *peer,
+ 			 struct wpabuf *buf);
+ void nan_ndp_setup_reset(struct nan_data *nan, struct nan_peer *peer);
++void nan_ndp_disconnected(struct nan_data *nan, struct nan_peer *peer,
++			  enum nan_reason reason, bool locally_generated);
+ void nan_ndp_setup_failure(struct nan_data *nan, struct nan_peer *peer,
+ 			   enum nan_reason reason, bool reset_state);
+ int nan_ndp_naf_sent(struct nan_data *nan, struct nan_peer *peer,
+diff --git a/src/nan/nan_ndp.c b/src/nan/nan_ndp.c
+--- a/src/nan/nan_ndp.c
++++ b/src/nan/nan_ndp.c
+@@ -346,13 +346,8 @@
+ {
+ 	struct nan_ndp_setup *ndp_setup = &peer->ndp_setup;
+ 	u16 exp_len = sizeof(struct ieee80211_ndp);
++	u8 service_id[NAN_SERVICE_ID_LEN];
+ 	u8 publish_inst_id;
+-
+-	if (ndp_setup->ndp) {
+-		wpa_printf(MSG_DEBUG,
+-			   "NAN: NDP: req: While already WIP with peer");
+-		return -1;
+-	}
+ 
+ 	if (!(ndp_attr->ndp_ctrl & NAN_NDP_CTRL_PUBLISH_ID_PRESENT)) {
+ 		wpa_printf(MSG_DEBUG,
+@@ -369,14 +364,41 @@
+ 	}
+ 
+ 	publish_inst_id = *ndp_attr->optional;
+-	if (!nan_publish_instance_id_valid(nan, publish_inst_id,
+-					   ndp_setup->service_id)) {
++	if (!nan_publish_instance_id_valid(nan, publish_inst_id, service_id)) {
+ 		wpa_printf(MSG_DEBUG,
+ 			   "NAN: NDP: req: Invalid publish instance ID=%u",
+ 			publish_inst_id);
+ 		return -1;
+ 	}
+ 
++	if (ndp_setup->ndp) {
++		/*
++		 * Both peers can have an outbound Request pending. Keep the
++		 * lower NMI's request, matching the initiator preference at
++		 * discovery. Only yield before either open setup has a response
++		 * and preserve established paths and other services.
++		 */
++		if (!ndp_setup->ndp->initiator ||
++		    status != NAN_NDP_STATUS_CONTINUED ||
++		    (ndp_setup->state != NAN_NDP_STATE_START &&
++		     ndp_setup->state != NAN_NDP_STATE_REQ_SENT) ||
++		    ndp_setup->sec.present ||
++		    (ndp_attr->ndp_ctrl & NAN_NDP_CTRL_SECURITY_PRESENT) ||
++		    (peer->pairing.flags & NAN_PAIRING_FLAG_PAIRED) ||
++		    !dl_list_empty(&peer->ndps) ||
++		    os_memcmp(ndp_setup->service_id, service_id, NAN_SERVICE_ID_LEN) ||
++		    os_memcmp(nan->cfg->nmi_addr, peer->nmi_addr, ETH_ALEN) <= 0) {
++			wpa_printf(MSG_DEBUG,
++				   "NAN: NDP: req: While already WIP with peer");
++			return -1;
++		}
++
++		wpa_printf(MSG_DEBUG,
++			   "NAN: NDP: Yielding outbound Request to lower peer NMI");
++		nan_ndp_disconnected(nan, peer, NAN_REASON_UNSPECIFIED_REASON, true);
++	}
++
++	os_memcpy(ndp_setup->service_id, service_id, sizeof(service_id));
+ 	/* Note: The QoS setting should be set in the response. */
+ 	ndp_setup->ndp = nan_ndp_alloc(nan, peer, 0,
+ 				       ndp_attr->initiator_ndi,
+diff --git a/src/nan/nan_module_tests.c b/src/nan/nan_module_tests.c
+--- a/src/nan/nan_module_tests.c
++++ b/src/nan/nan_module_tests.c
+@@ -1254,6 +1254,89 @@
+ }
+ 
+ 
++static int nan_test_crossed_request(struct nan_device *dev,
++				   const u8 *peer_nmi, const u8 *peer_ndi,
++				   bool request_sent, bool yield)
++{
++	struct nan_ndp_params outgoing = {};
++	struct nan_peer *peer = nan_get_peer(dev->nan, peer_nmi);
++	u8 buf[sizeof(struct ieee80211_ndp) + 1] = {};
++	struct ieee80211_ndp *incoming = (struct ieee80211_ndp *) buf;
++	struct nan_msg msg = {};
++	int ret;
++
++	if (!peer)
++		return -1;
++
++	outgoing.type = NAN_NDP_ACTION_REQ;
++	outgoing.ndp_id.id = 7;
++	os_memcpy(outgoing.ndp_id.init_ndi, dev->ndi, ETH_ALEN);
++	os_memset(outgoing.u.req.service_id, 0xaa, NAN_SERVICE_ID_LEN);
++	if (nan_ndp_setup_req(dev->nan, peer, &outgoing))
++		return -1;
++	if (request_sent &&
++	    nan_ndp_naf_sent(dev->nan, peer, NAN_SUBTYPE_DATA_PATH_REQUEST))
++		return -1;
++
++	msg.oui_subtype = NAN_SUBTYPE_DATA_PATH_REQUEST;
++	msg.attrs.ndp = buf;
++	msg.attrs.ndp_len = sizeof(buf);
++	incoming->type_and_status =
++		(NAN_NDP_TYPE_REQUEST << NAN_NDP_TYPE_POS) |
++		(NAN_NDP_STATUS_CONTINUED << NAN_NDP_STATUS_POS);
++	incoming->ndp_ctrl = NAN_NDP_CTRL_PUBLISH_ID_PRESENT;
++	incoming->ndp_id = 9;
++	incoming->optional[0] = NAN_TEST_PUBLISH_INST_ID;
++	os_memcpy(incoming->initiator_ndi, peer_ndi, ETH_ALEN);
++
++	ret = nan_ndp_handle_ndp_attr(dev->nan, peer, &msg);
++	if (!peer->ndp_setup.ndp)
++		return -1;
++	if (yield) {
++		if (ret || peer->ndp_setup.state != NAN_NDP_STATE_REQ_RECV ||
++		    peer->ndp_setup.ndp->initiator ||
++		    peer->ndp_setup.ndp->ndp_id != incoming->ndp_id)
++			return -1;
++	} else if (ret >= 0 || !peer->ndp_setup.ndp->initiator ||
++		   peer->ndp_setup.ndp->ndp_id != outgoing.ndp_id.id) {
++		return -1;
++	}
++	nan_ndp_setup_reset(dev->nan, peer);
++	return 0;
++}
++
++
++static int nan_test_crossed_requests(const struct nan_test_case *tc)
++{
++	struct nan_test_global global;
++	struct nan_device *sub, *pub;
++	int ret = -1;
++
++	nan_test_global_init(&global);
++	sub = nan_test_setup_devices(&global, &tc->pub_conf, &tc->sub_conf);
++	if (!sub)
++		goto done;
++
++	dl_list_for_each(pub, &global.devs, struct nan_device, list) {
++		if (!ether_addr_equal(pub->nmi, g_pub_nmi))
++			continue;
++		if (!nan_test_crossed_request(pub, g_sub_nmi, g_sub_ndi,
++					      true, false) &&
++		    !nan_test_crossed_request(sub, g_pub_nmi, g_pub_ndi,
++					      false, true) &&
++		    !nan_test_crossed_request(sub, g_pub_nmi, g_pub_ndi,
++					      true, true))
++			ret = 0;
++		break;
++	}
++done:
++	nan_test_global_deinit(&global);
++	wpa_printf(MSG_INFO, "NAN crossed open Requests regression: %s",
++		   ret ? "FAIL" : "PASS");
++	return ret;
++}
++
++
+ /**
+  * nan_test_run - Run the NAN tests
+  * Iterates over all tests cases and for each test case initializes the global
+@@ -1274,6 +1357,9 @@
+ 		wpa_printf(MSG_INFO,
+ 			   "\n======> NAN TEST CASE: %s <======\n",
+ 			   curr_tc->name);
++
++		if (!restarted_peer_tested && nan_test_crossed_requests(curr_tc))
++			return -1;
+ 
+ 		nan_test_global_init(&global);
+ 		global.lose_request = curr_tc->lose_first_ndp_tx;
