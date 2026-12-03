@@ -1,0 +1,44 @@
+From: Wendy Labs <engineering@wendy.dev>
+Subject: [PATCH] iwlwifi: mld: make the NAN management queue flush testable
+
+Upstream-Status: Inappropriate [IQ9 diagnostics]
+
+Expose a runtime switch for the discovery-window queue flush so the
+same hardware and driver can compare normal firmware completion with
+frames retained until their next transmission opportunity. Default to
+the existing flush behavior. NAN interface teardown still flushes the
+management queue.
+
+diff --git a/drivers/net/wireless/intel/iwlwifi/mld/nan.c b/drivers/net/wireless/intel/iwlwifi/mld/nan.c
+--- a/drivers/net/wireless/intel/iwlwifi/mld/nan.c
++++ b/drivers/net/wireless/intel/iwlwifi/mld/nan.c
+@@ -2,6 +2,8 @@
+ /*
+  * Copyright (C) 2025 Intel Corporation
+  */
++
++#include <linux/moduleparam.h>
+ 
+ #include "mld.h"
+ #include "iface.h"
+@@ -17,6 +19,10 @@
+ #define IWL_NAN_RSSI_CLOSE 55
+ #define IWL_NAN_RSSI_MIDDLE 70
+ 
++static int iwl_mld_nan_dw_flush = 1;
++module_param_named(nan_dw_flush, iwl_mld_nan_dw_flush, int, 0644);
++MODULE_PARM_DESC(nan_dw_flush, "Flush NAN management frames after a discovery window (default 1)");
++
+ bool iwl_mld_nan_supported(struct iwl_mld *mld)
+ {
+ 	const struct iwl_fw *fw = mld->fw;
+@@ -424,7 +430,8 @@
+ 			 "NAN: DW end without NAN started\n"))
+ 		return;
+ 
+-	iwl_mld_nan_flush(mld, mld->nan_device_vif);
++	if (READ_ONCE(iwl_mld_nan_dw_flush))
++		iwl_mld_nan_flush(mld, mld->nan_device_vif);
+ 
+ 	/* TODO: currently the notification specified the band on which the DW
+ 	 * ended. Need to change that to the actual channel on which the next DW
