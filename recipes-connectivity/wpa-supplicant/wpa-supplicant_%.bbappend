@@ -14,6 +14,7 @@ SRC_URI += " \
     file://0007-NAN-retry-unacknowledged-open-NDP-tx.patch \
     file://0008-NAN-refresh-idle-peer-availability-after-restart.patch \
     file://0009-NAN-retry-unacknowledged-open-Request.patch \
+    file://0010-NAN-accept-wrapped-unaligned-schedule-sequences.patch \
     file://wendyos-nan \
     file://wendyos-nan-control.conf \
     "
