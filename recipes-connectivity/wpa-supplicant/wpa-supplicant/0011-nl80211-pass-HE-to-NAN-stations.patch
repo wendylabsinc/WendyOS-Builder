@@ -1,0 +1,33 @@
+From d184b4a21bc6dfd7810a104026a9b1ad2c0dfc95 Mon Sep 17 00:00:00 2001
+From: Benjamin Berg <benjamin.berg@intel.com>
+Date: Thu, 8 Oct 2026 19:05:11 +0300
+Subject: [PATCH] nl80211: Forward HE information for NAN stations
+
+HE is already supported by the kernel but the information was not
+being forwarded to the kernel when adding the station.
+
+Signed-off-by: Benjamin Berg <benjamin.berg@intel.com>
+
+Upstream-Status: Backport [https://git.w1.fi/cgit/hostap/commit/?id=d184b4a21bc6dfd7810a104026a9b1ad2c0dfc95]
+
+diff --git a/src/drivers/driver_nl80211.c b/src/drivers/driver_nl80211.c
+index bc2e480..87e0188 100644
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -6480,6 +6480,16 @@ static int wpa_driver_nl80211_sta_add(void *priv,
+ 				    params->vht_capabilities))
+ 				goto fail;
+ 		}
++
++		if (params->he_capab) {
++			wpa_hexdump(MSG_DEBUG, "  * he_capabilities",
++				    (const u8 *) params->he_capab,
++				    params->he_capab_len);
++			if (nla_put(msg, NL80211_ATTR_HE_CAPABILITY,
++				    params->he_capab_len,
++				    params->he_capab))
++				goto fail;
++		}
+ 	}
+ #endif /* CONFIG_NAN */
+ 

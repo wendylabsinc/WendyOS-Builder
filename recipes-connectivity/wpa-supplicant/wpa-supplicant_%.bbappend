@@ -14,6 +14,10 @@ SRC_URI += " \
     file://0007-NAN-retry-unacknowledged-open-NDP-tx.patch \
     file://0008-NAN-refresh-idle-peer-availability-after-restart.patch \
     file://0009-NAN-retry-unacknowledged-open-Request.patch \
+    file://0010-common-share-HE-and-EHT-size-helpers.patch \
+    file://0011-nl80211-pass-HE-to-NAN-stations.patch \
+    file://0012-NAN-advertise-and-use-HE.patch \
+    file://0013-NAN-validate-the-HE-element-size.patch \
     file://wendyos-nan \
     file://wendyos-nan-control.conf \
     "

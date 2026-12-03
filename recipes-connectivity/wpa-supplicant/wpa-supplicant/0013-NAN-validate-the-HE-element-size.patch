@@ -1,0 +1,33 @@
+From ada77fcf9c24873b6f713468b39467d7243eb6ca Mon Sep 17 00:00:00 2001
+From: Vinay Gannevaram <vganneva@qti.qualcomm.com>
+Date: Tue, 19 May 2026 15:45:44 +0530
+Subject: [PATCH] NAN: Check the HE Capabilities element length for NMI station
+
+The HE capabilities in the peer Element Container were passed to the
+driver without checking the element length. With a too short HE
+Capabilities element, nl80211 rejects the station update, and the HT
+and VHT capabilities of the NMI station are not configured either.
+
+Use the HE capabilities only if the element is long enough.
+
+Signed-off-by: Vinay Gannevaram <vganneva@qti.qualcomm.com>
+
+Upstream-Status: Backport [https://git.w1.fi/cgit/hostap/commit/?id=ada77fcf9c24873b6f713468b39467d7243eb6ca]
+
+diff --git a/wpa_supplicant/nan_supplicant.c b/wpa_supplicant/nan_supplicant.c
+index 2c1e6a0..4b2f0ab 100644
+--- a/wpa_supplicant/nan_supplicant.c
++++ b/wpa_supplicant/nan_supplicant.c
+@@ -507,8 +507,10 @@ static int wpas_nan_configure_nmi_sta_capa(struct wpa_supplicant *wpa_s,
+ 	sta_params.vht_capabilities = ie ? (const void *) (ie + 2) : NULL;
+ 
+ 	ie = get_ie_ext(elems, elems_len, WLAN_EID_EXT_HE_CAPABILITIES);
+-	sta_params.he_capab = ie ? (const void *) (ie + 3) : NULL;
+-	sta_params.he_capab_len = ie ? ie[1] - 1 : 0;
++	if (ie && ie[1] >= 1 + IEEE80211_HE_CAPAB_MIN_LEN) {
++		sta_params.he_capab = (const void *) (ie + 3);
++		sta_params.he_capab_len = ie[1] - 1;
++	}
+ 
+ 	return wpa_drv_sta_add(wpa_s, &sta_params);
+ }
