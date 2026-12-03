@@ -23,13 +23,14 @@ class VariantTests(unittest.TestCase):
             resolved = resolve(manifest, device)
             self.assertEqual(resolved["build"]["kind"], "kernel-modules")
             self.assertEqual(resolved["patches"], [])
-            self.assertEqual({entry["path"] for entry in resolved["firmware"]}, {
+            firmware = {
                 "iwlwifi-gl-c0-fm-c0-c106.ucode", "iwlwifi-gl-c0-fm-c0.pnvm",
                 "LICENCE.iwlwifi_firmware",
-            })
-            # Keep IQ on c106, the firmware tested on IQ8. The 7.3 kernel also
-            # accepts c107. Same NAN-capable firmware
-            # and notice already pinned for Jetson.
+            }
+            if device == "dragonwing-iq-9075":
+                firmware.add("iwlwifi-gl-c0-fm-c0-c107.ucode")
+            self.assertEqual({entry["path"] for entry in resolved["firmware"]}, firmware)
+            # Both firmware versions and the notice are already pinned for Jetson.
             for entry in resolved["firmware"]:
                 self.assertIn(entry, manifest["firmware"])
             self.assertTrue(resolved["source"]["devkit"])

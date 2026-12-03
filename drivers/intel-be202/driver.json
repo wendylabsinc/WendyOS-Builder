@@ -135,6 +135,11 @@
       "patches": [],
       "firmware": [
         {
+          "path": "iwlwifi-gl-c0-fm-c0-c107.ucode",
+          "sha256": "cb33a383c65f3bc3bb19db319f50eedcae07c2ea2e53bfb4c88173d0b51144ed",
+          "url": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/intel/iwlwifi/iwlwifi-gl-c0-fm-c0-c107.ucode?id=e981caea6ed33c48d25b7dbf473327dbd01df163"
+        },
+        {
           "path": "iwlwifi-gl-c0-fm-c0-c106.ucode",
           "sha256": "39a016632105fb327ba45f084a9d7f3775f3d238c20830ec9825d1773affde4d",
           "url": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/intel/iwlwifi/iwlwifi-gl-c0-fm-c0-c106.ucode?id=e981caea6ed33c48d25b7dbf473327dbd01df163"
