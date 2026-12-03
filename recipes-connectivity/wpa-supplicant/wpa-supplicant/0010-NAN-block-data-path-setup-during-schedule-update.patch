@@ -1,0 +1,121 @@
+From 25330e28bc90686512003024eb6f25310d0d684c Mon Sep 17 00:00:00 2001
+From: Andrei Otcheretianski <andrei.otcheretianski@intel.com>
+Date: Thu, 8 Oct 2026 19:05:21 +0300
+Subject: NAN: Block data path operations during a schedule update
+
+Setting up a new NDL while schedule update is in progress is not
+supported as the schedule is in transient state and can't be used for
+NDL negotiation. Since nothing prevented it, it resulted in various
+failures and unexpected behavior.
+
+Reject data path operations until the update completes, and indicate the
+completion also for a non-deferred update, so that applications can
+always wait for it before proceeding.
+
+Upstream-Status: Backport [https://w1.fi/cgit/hostap/commit/?id=25330e28bc90686512003024eb6f25310d0d684c]
+Adapt the bootstrap and pairing contexts to 2.12. The release tarball excludes hwsim tests.
+Signed-off-by: Andrei Otcheretianski <andrei.otcheretianski@intel.com>
+---
+--- a/wpa_supplicant/nan_supplicant.c
++++ b/wpa_supplicant/nan_supplicant.c
+@@ -181,11 +181,26 @@
+ }
+ 
+ 
++static void wpas_nan_sched_update_done_timeout(void *eloop_ctx,
++					       void *timeout_ctx)
++{
++	struct wpa_supplicant *wpa_s = eloop_ctx;
++
++	wpas_notify_nan_sched_update_done(wpa_s, true);
++}
++
++
+ static void wpas_nan_stop_cb(void *ctx)
+ {
+ 	struct wpa_supplicant *wpa_s = ctx;
+ 	int i;
+ 
++	eloop_cancel_timeout(wpas_nan_sched_update_done_timeout, wpa_s, NULL);
++
++	/* A deferred update will never be completed by the driver now */
++	clear_sched_config(&wpa_s->nan_sched_update.sched);
++	nan_set_sched_update_pending(wpa_s->nan, false);
++
+ 	for (i = 0; i < MAX_NAN_RADIOS; i++) {
+ 		if (wpa_s->nan_sched[i].num_channels) {
+ 			wpa_drv_nan_config_schedule(wpa_s, i + 1, NULL);
+@@ -1505,6 +1520,8 @@
+ 	if (!wpa_s || !wpa_s->nan)
+ 		return;
+ 
++	eloop_cancel_timeout(wpas_nan_sched_update_done_timeout, wpa_s, NULL);
++
+ 	for (i = 0; i < MAX_NAN_RADIOS; i++)
+ 		clear_sched_config(&wpa_s->nan_sched[i]);
+ 
+@@ -2385,6 +2402,15 @@
+ 			  sizeof(*sched_cfg));
+ 		os_memset(sched_cfg, 0, sizeof(*sched_cfg));
+ 		wpas_nan_update_local_schedule(wpa_s);
++
++		/*
++		 * Notify about schedule update completion also for the
++		 * non-deferred case. For deferred updates the driver will
++		 * generate the event. This allows the user to unconditionally
++		 * wait for the event after configuring the schedule.
++		 */
++		eloop_register_timeout(0, 0, wpas_nan_sched_update_done_timeout,
++				       wpa_s, NULL);
+ 	}
+ 
+ 	/* Update CDW overwrite map_id for the specified band */
+@@ -2889,6 +2915,11 @@
+ 	if (!wpas_nan_ndp_allowed(wpa_s))
+ 		return -1;
+ 
++	if (wpa_s->nan_sched_update.sched.deferred) {
++		wpa_printf(MSG_INFO, "NAN: Local schedule update is pending");
++		return -1;
++	}
++
+ 	ndp.type = NAN_NDP_ACTION_REQ;
+ 	ndp.qos.min_slots = NAN_QOS_MIN_SLOTS_NO_PREF;
+ 	ndp.qos.max_latency = NAN_QOS_MAX_LATENCY_NO_PREF;
+@@ -3122,7 +3153,12 @@
+ 	struct wpa_supplicant *ndi_wpa_s = NULL;
+ 
+ 	if (!wpas_nan_ndp_allowed(wpa_s))
++		return -1;
++
++	if (wpa_s->nan_sched_update.sched.deferred) {
++		wpa_printf(MSG_INFO, "NAN: Local schedule update is pending");
+ 		return -1;
++	}
+ 
+ 	os_memset(&ndp, 0, sizeof(ndp));
+ 
+@@ -3631,6 +3667,11 @@
+ 		return -1;
+ 
+ 	/* Parse peer address first */
++	if (wpa_s->nan_sched_update.sched.deferred) {
++		wpa_printf(MSG_INFO, "NAN: Local schedule update is pending");
++		return -1;
++	}
++
+ 	if (hwaddr_aton(cmd, peer_nmi) < 0)
+ 		return -1;
+ 
+@@ -3917,6 +3958,11 @@
+ 	char *pos;
+ 
+ 	/* Parse peer address first */
++	if (wpa_s->nan_sched_update.sched.deferred) {
++		wpa_printf(MSG_INFO, "NAN: Local schedule update is pending");
++		return -1;
++	}
++
+ 	if (hwaddr_aton(cmd, addr) < 0)
+ 		return -1;
+ 
