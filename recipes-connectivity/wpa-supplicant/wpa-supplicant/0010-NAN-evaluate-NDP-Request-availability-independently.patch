@@ -1,0 +1,38 @@
+From: Wendy Labs <engineering@wendy.dev>
+Subject: [PATCH] NAN: Evaluate incoming NDP Request availability independently
+
+Sequence filtering for discovery can discard the schedule from a fresh
+NDP Request while the receiver still has prior setup or link state.
+When an explicit proposal arrives, clear the old peer availability before
+parsing the request. Retain the negotiated availability for an established
+NDL when a request omits it, such as an ND-TK rekey.
+
+Backport the availability portion of 83544ffd9c423b231ed3947c2b16b00c69d8652d
+to the 2.12 nan_add_peer interface.
+
+Upstream-Status: Backport [https://git.w1.fi/cgit/hostap/commit/?id=83544ffd9c423b231ed3947c2b16b00c69d8652d]
+
+diff --git a/src/nan/nan.c b/src/nan/nan.c
+--- a/src/nan/nan.c
++++ b/src/nan/nan.c
+@@ -2362,6 +2362,20 @@
+ 	ret = nan_parse_naf(nan, mgmt, len, &msg);
+ 	if (ret)
+ 		return ret;
++
++	/*
++	 * An NDP Request carries a fresh proposal. A request without
++	 * Availability on an established NDL reuses its schedule.
++	 */
++	if (msg.oui_subtype == NAN_SUBTYPE_DATA_PATH_REQUEST) {
++		struct nan_peer *existing = nan_get_peer(nan, mgmt->sa);
++		bool established = existing && existing->ndl &&
++			existing->ndl->state == NAN_NDL_STATE_DONE;
++
++		if (existing &&
++		    (!dl_list_empty(&msg.attrs.avail) || !established))
++			nan_peer_flush_avail(&existing->info);
++	}
+ 
+ 	ret = nan_add_peer(nan, mgmt->sa, mgmt->u.action.u.naf.variable,
+ 			   len - IEEE80211_MIN_ACTION_LEN(naf));
