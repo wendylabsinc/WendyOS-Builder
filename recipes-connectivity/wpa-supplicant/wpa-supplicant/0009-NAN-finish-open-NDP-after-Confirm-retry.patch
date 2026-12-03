@@ -1,0 +1,187 @@
+From: Wendy Labs <engineering@wendy.dev>
+Subject: [PATCH] NAN: finish open NDP after a lost Confirm retry ACK
+
+Upstream-Status: Pending
+
+A responder can receive both copies of an open NDP Confirm while the
+initiator sees two negative MAC TX statuses. The responder then connects
+and the initiator times out. Keep the retry and fall through to the normal
+sent transition for the matching final open Confirm. A peer must still
+exchange data for the resulting path to be usable.
+
+Preserve the wait for an incoming Confirm when a Response has no ACK.
+Exercise a lost Response, lost Confirm, and delivered Confirm retry with
+a negative TX status in the NAN module harness.
+
+diff --git a/src/nan/nan.c b/src/nan/nan.c
+--- a/src/nan/nan.c
++++ b/src/nan/nan.c
+@@ -2507,7 +2507,7 @@
+ }
+ 
+ 
+-static void nan_retry_open_ndp_tx(struct nan_data *nan, struct nan_peer *peer,
++static bool nan_handle_open_ndp_tx_loss(struct nan_data *nan, struct nan_peer *peer,
+ 				  const struct ieee80211_mgmt *mgmt,
+ 				  size_t len, enum nan_subtype subtype)
+ {
+@@ -2517,8 +2517,8 @@
+ 	size_t attr_len;
+ 	bool matches;
+ 
+-	if (setup->retried_open_tx || nan_parse_naf(nan, mgmt, len, &msg))
+-		return;
++	if (nan_parse_naf(nan, mgmt, len, &msg))
++		return true;
+ 
+ 	if (msg.attrs.ndpe_len) {
+ 		attr = (const struct ieee80211_ndp *) msg.attrs.ndpe;
+@@ -2534,7 +2534,21 @@
+ 		ether_addr_equal(attr->initiator_ndi, setup->ndp->init_ndi);
+ 	nan_attrs_clear(nan, &msg.attrs);
+ 	if (!matches)
+-		return;
++		return true;
++
++	if (setup->retried_open_tx) {
++		/* An open Confirm ends the exchange, even when the responder
++		 * received it and the MAC ACK was lost. After the retry,
++		 * use the normal sent transition for that final Confirm.
++		 * The data path still needs peer traffic to be usable. */
++		if (subtype == NAN_SUBTYPE_DATA_PATH_CONFIRM) {
++			wpa_printf(MSG_DEBUG,
++				   "NAN: Final open NDP Confirm sent without ACK to "
++				   MACSTR, MAC2STR(peer->nmi_addr));
++			return false;
++		}
++		return true;
++	}
+ 
+ 	setup->retried_open_tx = true;
+ 	wpa_printf(MSG_DEBUG, "NAN: Retrying unacknowledged NDP frame %u to "
+@@ -2542,6 +2556,7 @@
+ 	if (!nan_action_send(nan, peer, subtype))
+ 		eloop_replenish_timeout(NAN_NDP_SETUP_TIMEOUT_SHORT, 0,
+ 					nan_peer_state_timeout, nan, peer);
++	return true;
+ }
+ 
+ 
+@@ -2578,16 +2593,17 @@
+ 
+ 	/* Retry once without advancing the state. If a frame reached the
+ 	 * peer and only its ACK was lost, normal receive processing can
+-	 * still advance the setup while the retry is outstanding. */
++	 * still advance the setup while the retry is outstanding.
++	 * An open Confirm can finish after its retry because there is no
++	 * further receive step to resolve a lost final ACK. */
+ 	if (!acked && peer->ndp_setup.ndp && !peer->ndp_setup.sec.present &&
+ 	    peer->ndp_setup.status != NAN_NDP_STATUS_REJECTED &&
+ 	    ((subtype == NAN_SUBTYPE_DATA_PATH_RESPONSE &&
+ 	      peer->ndp_setup.state == NAN_NDP_STATE_REQ_RECV) ||
+ 	     (subtype == NAN_SUBTYPE_DATA_PATH_CONFIRM &&
+-	      peer->ndp_setup.state == NAN_NDP_STATE_RES_RECV))) {
+-		nan_retry_open_ndp_tx(nan, peer, mgmt, data_len, subtype);
++	      peer->ndp_setup.state == NAN_NDP_STATE_RES_RECV)) &&
++	    nan_handle_open_ndp_tx_loss(nan, peer, mgmt, data_len, subtype))
+ 		return 0;
+-	}
+ 
+ 	ret = nan_ndp_naf_sent(nan, peer, subtype);
+ 	ret |= nan_ndl_naf_sent(nan, peer, subtype);
+diff --git a/src/nan/nan_module_tests.c b/src/nan/nan_module_tests.c
+--- a/src/nan/nan_module_tests.c
++++ b/src/nan/nan_module_tests.c
+@@ -92,6 +92,7 @@
+ 	struct wpabuf *elems;
+ 	bool lose_response;
+ 	bool lose_confirm;
++	bool lose_retry_confirm_ack;
+ };
+ 
+ #define DEV_NOT_INIT_ERR(_dev)                                        \
+@@ -739,6 +740,7 @@
+ 	struct wpabuf *data = NULL;
+ 	struct nan_test_tx_status_action *tx_status = NULL;
+ 	struct nan_test_action *dev_action, *cur_action;
++	bool drop_frame = false;
+ 	bool found = false;
+ 
+ 	DEV_NOT_INIT_ERR(dev);
+@@ -806,10 +808,17 @@
+ 	    dev->global->lose_response) {
+ 		dev->global->lose_response = false;
+ 		tx_status->acked = 0;
++		drop_frame = true;
+ 	} else if (mgmt->u.action.u.naf.subtype ==
+ 		   NAN_SUBTYPE_DATA_PATH_CONFIRM && dev->global->lose_confirm) {
+ 		dev->global->lose_confirm = false;
+ 		tx_status->acked = 0;
++		drop_frame = true;
++	} else if (mgmt->u.action.u.naf.subtype ==
++		   NAN_SUBTYPE_DATA_PATH_CONFIRM &&
++		   dev->global->lose_retry_confirm_ack) {
++		dev->global->lose_retry_confirm_ack = false;
++		tx_status->acked = 0;
+ 	}
+ 
+ 	/* First send the TX status */
+@@ -817,7 +826,7 @@
+ 					 nan_test_tx_status_action, tx_status);
+ 	if (!dev_action)
+ 		goto fail;
+-	if (!tx_status->acked) {
++	if (drop_frame) {
+ 		wpabuf_free(data);
+ 		return 0;
+ 	}
+@@ -1273,6 +1282,7 @@
+ 		nan_test_global_init(&global);
+ 		global.lose_response = curr_tc->lose_first_ndp_tx;
+ 		global.lose_confirm = curr_tc->lose_first_ndp_tx;
++		global.lose_retry_confirm_ack = curr_tc->lose_retry_confirm_ack;
+ 		sub = nan_test_ndp_setup(&global,
+ 					 &curr_tc->pub_conf,
+ 					 &curr_tc->sub_conf);
+@@ -1311,7 +1321,8 @@
+ 			}
+ 		}
+ 
+-		failed |= global.lose_response || global.lose_confirm;
++		failed |= global.lose_response || global.lose_confirm ||
++			  global.lose_retry_confirm_ack;
+ 		wpa_printf(MSG_INFO,
+ 			   "\n======> NAN TEST CASE: %s: Done. Result=%s <======\n",
+ 			   curr_tc->name, failed ? "FAILED" : "SUCCESS");
+diff --git a/src/nan/nan_module_tests.h b/src/nan/nan_module_tests.h
+--- a/src/nan/nan_module_tests.h
++++ b/src/nan/nan_module_tests.h
+@@ -126,12 +126,14 @@
+  * @pub_conf: Publisher test configuration
+  * @sub_conf: Subscriber test configuration
+  * @lose_first_ndp_tx: Drop the first Response and Confirm of the exchange
++ * @lose_retry_confirm_ack: Deliver the retried Confirm with a negative TX status
+  */
+ struct nan_test_case {
+ 	const char *name;
+ 	struct nan_test_dev_conf pub_conf;
+ 	struct nan_test_dev_conf sub_conf;
+ 	bool lose_first_ndp_tx;
++	bool lose_retry_confirm_ack;
+ };
+ 
+ const struct nan_test_case * nan_test_case_get_next(void);
+diff --git a/src/nan/nan_module_test_cases.c b/src/nan/nan_module_test_cases.c
+--- a/src/nan/nan_module_test_cases.c
++++ b/src/nan/nan_module_test_cases.c
+@@ -245,8 +245,9 @@
+ };
+ 
+ static struct nan_test_case three_way_ndp_two_way_ndl_chan_6 = {
+-	.name = "Recover an open NDP after one lost Response and Confirm",
++	.name = "Recover an open NDP when the Confirm retry ACK is lost",
+ 	.lose_first_ndp_tx = true,
++	.lose_retry_confirm_ack = true,
+ 	.pub_conf = {
+ 		.schedule_cb = nan_test_schedule_cb_all_ndc,
+ 		.get_chans_cb = nan_test_get_chans_default,
