@@ -169,6 +169,55 @@ with (Path(os.environ["TEST_ROOT"]) / "calls.jsonl").open("a") as f:
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(calls, [])
 
+    def run_guard(self, name, **env):
+        output = self.root / "output"
+        output.write_text("")
+        result = subprocess.run(["bash", "-c", step_script(name)],
+                                env=dict(self.env, GITHUB_OUTPUT=str(output), **env),
+                                text=True, capture_output=True, timeout=20)
+        return result, output.read_text()
+
+    def test_version_override_is_refused_on_main_and_release_tags(self):
+        cases = [
+            ("refs/heads/main", "lab/x", 1),
+            ("refs/tags/1.2.3", "abc123", 1),
+            ("refs/tags/v1.2.3", "main", 1),
+            ("refs/heads/main", "", 0),
+            ("refs/tags/1.2.3", "", 0),
+            ("refs/heads/lab/x", "some-sha", 0),
+            ("refs/pull/7/merge", "", 0),
+        ]
+        for ref, version, code in cases:
+            with self.subTest(ref=ref, version=version):
+                result, _ = self.run_guard("Refuse a version override on main or a release tag",
+                                           GITHUB_REF=ref, VERSION_INPUT=version)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+
+    def test_signs_only_the_runs_own_commit_on_main_or_release_tags(self):
+        checkout = self.root / "wendyos"  # created by setUp
+        git = ["git", "-C", str(checkout), "-c", "user.name=t", "-c", "user.email=t@test.invalid",
+               "-c", "commit.gpgsign=false"]
+        subprocess.run(git + ["init", "-q"], check=True)
+        subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "built"], check=True)
+        built = subprocess.run(git + ["rev-parse", "HEAD"], check=True,
+                               capture_output=True, text=True).stdout.strip()
+        other = "0" * 40
+        cases = [
+            ("refs/heads/main", built, "sign=true\n"),
+            ("refs/tags/1.2.3", built, "sign=true\n"),
+            ("refs/tags/v1.2.3", built, "sign=true\n"),
+            ("refs/pull/7/merge", built, "sign=false\n"),
+            ("refs/heads/lab/x", other, "sign=false\n"),
+            ("refs/tags/nightly-20261201", built, "sign=false\n"),
+            # A trusted run that checked out other code fails instead.
+            ("refs/heads/main", other, None),
+            ("refs/tags/1.2.3", other, None),
+        ]
+        for ref, sha, expected in cases:
+            with self.subTest(ref=ref, sha=sha):
+                result, output = self.run_guard("Decide whether to sign", GITHUB_REF=ref, GITHUB_SHA=sha)
+                self.assertEqual(result.returncode, 0 if expected else 1, result.stderr)
+                self.assertEqual(output, expected or "")
 
 if __name__ == "__main__":
     unittest.main()
