@@ -1,0 +1,255 @@
+From: Wendy Labs <engineering@wendy.dev>
+Subject: [PATCH] NAN: defer a final open NDP retry to a later radio window
+
+Upstream-Status: Pending
+
+Keep the immediate retry when the first open NDP Response or Confirm
+is unacknowledged. If the matching retry also fails, wait one discovery
+interval before a final attempt for the same setup. Cancel the pending
+retry when the setup ends. Exercise two losses in each phase.
+
+diff --git a/src/nan/nan.c b/src/nan/nan.c
+--- a/src/nan/nan.c
++++ b/src/nan/nan.c
+@@ -20,6 +20,8 @@
+ 
+ #define NAN_NDP_SETUP_TIMEOUT_LONG  30
+ #define NAN_NDP_SETUP_TIMEOUT_SHORT 2
++/* A NAN discovery interval is 512 time units of 1024 microseconds. */
++#define NAN_OPEN_NDP_RETRY_USEC (512 * 1024)
+ 
+ static void nan_peer_state_timeout(void *eloop_ctx, void *timeout_ctx);
+ static void nan_idle_period_timeout(void *eloop_ctx, void *timeout_ctx);
+@@ -256,6 +258,7 @@
+ 	nan_ndl_reset(nan, peer);
+ 	nan_peer_flush_sec(&peer->info);
+ 	eloop_cancel_timeout(nan_peer_state_timeout, nan, peer);
++	nan_cancel_open_ndp_retry(nan, peer);
+ 	nan_pairing_deinit_peer(peer);
+ 	os_free(peer);
+ }
+@@ -2507,6 +2510,52 @@
+ }
+ 
+ 
++static void nan_send_open_ndp_retry(struct nan_data *nan, struct nan_peer *peer,
++				    enum nan_subtype subtype)
++{
++	wpa_printf(MSG_DEBUG, "NAN: Retrying unacknowledged NDP frame %u to "
++		   MACSTR, subtype, MAC2STR(peer->nmi_addr));
++	if (!nan_action_send(nan, peer, subtype))
++		eloop_replenish_timeout(NAN_NDP_SETUP_TIMEOUT_SHORT, 0,
++					nan_peer_state_timeout, nan, peer);
++}
++
++
++static void nan_open_ndp_retry_timeout(void *eloop_ctx, void *timeout_ctx)
++{
++	struct nan_data *nan = eloop_ctx;
++	struct nan_peer *peer = timeout_ctx;
++	struct nan_ndp_setup *setup = &peer->ndp_setup;
++
++	if (!setup->ndp || setup->sec.present ||
++	    setup->status == NAN_NDP_STATUS_REJECTED)
++		return;
++	if (setup->state == NAN_NDP_STATE_REQ_RECV)
++		nan_send_open_ndp_retry(nan, peer, NAN_SUBTYPE_DATA_PATH_RESPONSE);
++	else if (setup->state == NAN_NDP_STATE_RES_RECV)
++		nan_send_open_ndp_retry(nan, peer, NAN_SUBTYPE_DATA_PATH_CONFIRM);
++}
++
++
++void nan_cancel_open_ndp_retry(struct nan_data *nan, struct nan_peer *peer)
++{
++	eloop_cancel_timeout(nan_open_ndp_retry_timeout, nan, peer);
++}
++
++
++#ifdef CONFIG_MODULE_TESTS
++void nan_test_run_open_ndp_retries(struct nan_data *nan)
++{
++	struct nan_peer *peer;
++
++	dl_list_for_each(peer, &nan->peer_list, struct nan_peer, list) {
++		if (eloop_cancel_timeout(nan_open_ndp_retry_timeout, nan, peer))
++			nan_open_ndp_retry_timeout(nan, peer);
++	}
++}
++#endif /* CONFIG_MODULE_TESTS */
++
++
+ static void nan_retry_open_ndp_tx(struct nan_data *nan, struct nan_peer *peer,
+ 				  const struct ieee80211_mgmt *mgmt,
+ 				  size_t len, enum nan_subtype subtype)
+@@ -2517,7 +2566,7 @@
+ 	size_t attr_len;
+ 	bool matches;
+ 
+-	if (setup->retried_open_tx || nan_parse_naf(nan, mgmt, len, &msg))
++	if (setup->open_tx_retries >= 2 || nan_parse_naf(nan, mgmt, len, &msg))
+ 		return;
+ 
+ 	if (msg.attrs.ndpe_len) {
+@@ -2536,12 +2585,18 @@
+ 	if (!matches)
+ 		return;
+ 
+-	setup->retried_open_tx = true;
+-	wpa_printf(MSG_DEBUG, "NAN: Retrying unacknowledged NDP frame %u to "
++	setup->open_tx_retries++;
++	if (setup->open_tx_retries == 1) {
++		nan_send_open_ndp_retry(nan, peer, subtype);
++		return;
++	}
++
++	/* The initial retry can fail in the same radio window as the original.
++	 * Let one discovery interval pass before the final attempt. */
++	wpa_printf(MSG_DEBUG, "NAN: Scheduling deferred NDP frame %u retry to "
+ 		   MACSTR, subtype, MAC2STR(peer->nmi_addr));
+-	if (!nan_action_send(nan, peer, subtype))
+-		eloop_replenish_timeout(NAN_NDP_SETUP_TIMEOUT_SHORT, 0,
+-					nan_peer_state_timeout, nan, peer);
++	eloop_register_timeout(0, NAN_OPEN_NDP_RETRY_USEC,
++			       nan_open_ndp_retry_timeout, nan, peer);
+ }
+ 
+ 
+@@ -2576,7 +2631,7 @@
+ 
+ 	subtype = mgmt->u.action.u.naf.subtype;
+ 
+-	/* Retry once without advancing the state. If a frame reached the
++	/* Retry without advancing the state. If a frame reached the
+ 	 * peer and only its ACK was lost, normal receive processing can
+ 	 * still advance the setup while the retry is outstanding. */
+ 	if (!acked && peer->ndp_setup.ndp && !peer->ndp_setup.sec.present &&
+diff --git a/src/nan/nan_i.h b/src/nan/nan_i.h
+--- a/src/nan/nan_i.h
++++ b/src/nan/nan_i.h
+@@ -189,7 +189,7 @@
+ 	u8 dialog_token;
+ 	u8 publish_inst_id;
+ 	bool conf_req;
+-	bool retried_open_tx;
++	u8 open_tx_retries;
+ 	enum nan_reason reason;
+ 	u8 *ssi;
+ 	u16 ssi_len;
+@@ -720,6 +720,10 @@
+ 			    struct nan_msg *msg);
+ int nan_ndp_add_ndp_attr(struct nan_data *nan, struct nan_peer *peer,
+ 			 struct wpabuf *buf);
++void nan_cancel_open_ndp_retry(struct nan_data *nan, struct nan_peer *peer);
++#ifdef CONFIG_MODULE_TESTS
++void nan_test_run_open_ndp_retries(struct nan_data *nan);
++#endif /* CONFIG_MODULE_TESTS */
+ void nan_ndp_setup_reset(struct nan_data *nan, struct nan_peer *peer);
+ void nan_ndp_setup_failure(struct nan_data *nan, struct nan_peer *peer,
+ 			   enum nan_reason reason, bool reset_state);
+diff --git a/src/nan/nan_ndp.c b/src/nan/nan_ndp.c
+--- a/src/nan/nan_ndp.c
++++ b/src/nan/nan_ndp.c
+@@ -1018,6 +1018,7 @@
+ 	os_free(peer->ndp_setup.ssi);
+ 	os_free(peer->ndp_setup.ndp);
+ 
++	nan_cancel_open_ndp_retry(nan, peer);
+ 	os_memset(&peer->ndp_setup, 0, sizeof(peer->ndp_setup));
+ 	nan_ndp_set_state(nan, &peer->ndp_setup, NAN_NDP_STATE_NONE);
+ }
+diff --git a/src/nan/nan_module_tests.c b/src/nan/nan_module_tests.c
+--- a/src/nan/nan_module_tests.c
++++ b/src/nan/nan_module_tests.c
+@@ -90,8 +90,8 @@
+ 	struct dl_list devs;
+ 	struct dl_list actions;
+ 	struct wpabuf *elems;
+-	bool lose_response;
+-	bool lose_confirm;
++	u8 lose_response;
++	u8 lose_confirm;
+ };
+ 
+ #define DEV_NOT_INIT_ERR(_dev)                                        \
+@@ -239,12 +239,19 @@
+ 
+ 	wpa_printf(MSG_INFO, "%s: Running actions", __func__);
+ 
+-	while (!dl_list_empty(&global->actions)) {
+-		struct nan_test_action *action =
+-			dl_list_first(&global->actions, struct nan_test_action,
+-				      list);
++	for (;;) {
++		struct nan_test_action *action;
+ 		int ret;
+ 
++		if (dl_list_empty(&global->actions)) {
++			struct nan_device *dev;
++
++			dl_list_for_each(dev, &global->devs, struct nan_device, list)
++				nan_test_run_open_ndp_retries(dev->nan);
++			if (dl_list_empty(&global->actions))
++				break;
++		}
++		action = dl_list_first(&global->actions, struct nan_test_action, list);
+ 		dl_list_del(&action->list);
+ 
+ 		if (++n_actions > NAN_TEST_MAX_ACTIONS) {
+@@ -804,11 +811,11 @@
+ 	mgmt = wpabuf_head(data);
+ 	if (mgmt->u.action.u.naf.subtype == NAN_SUBTYPE_DATA_PATH_RESPONSE &&
+ 	    dev->global->lose_response) {
+-		dev->global->lose_response = false;
++		dev->global->lose_response--;
+ 		tx_status->acked = 0;
+ 	} else if (mgmt->u.action.u.naf.subtype ==
+ 		   NAN_SUBTYPE_DATA_PATH_CONFIRM && dev->global->lose_confirm) {
+-		dev->global->lose_confirm = false;
++		dev->global->lose_confirm--;
+ 		tx_status->acked = 0;
+ 	}
+ 
+@@ -1271,8 +1278,8 @@
+ 			   curr_tc->name);
+ 
+ 		nan_test_global_init(&global);
+-		global.lose_response = curr_tc->lose_first_ndp_tx;
+-		global.lose_confirm = curr_tc->lose_first_ndp_tx;
++		global.lose_response = curr_tc->open_ndp_tx_losses;
++		global.lose_confirm = curr_tc->open_ndp_tx_losses;
+ 		sub = nan_test_ndp_setup(&global,
+ 					 &curr_tc->pub_conf,
+ 					 &curr_tc->sub_conf);
+diff --git a/src/nan/nan_module_tests.h b/src/nan/nan_module_tests.h
+--- a/src/nan/nan_module_tests.h
++++ b/src/nan/nan_module_tests.h
+@@ -125,13 +125,13 @@
+  * @name: Test name
+  * @pub_conf: Publisher test configuration
+  * @sub_conf: Subscriber test configuration
+- * @lose_first_ndp_tx: Drop the first Response and Confirm of the exchange
++ * @open_ndp_tx_losses: Drop this many initial Responses and Confirms
+  */
+ struct nan_test_case {
+ 	const char *name;
+ 	struct nan_test_dev_conf pub_conf;
+ 	struct nan_test_dev_conf sub_conf;
+-	bool lose_first_ndp_tx;
++	u8 open_ndp_tx_losses;
+ };
+ 
+ const struct nan_test_case * nan_test_case_get_next(void);
+diff --git a/src/nan/nan_module_test_cases.c b/src/nan/nan_module_test_cases.c
+--- a/src/nan/nan_module_test_cases.c
++++ b/src/nan/nan_module_test_cases.c
+@@ -245,8 +245,8 @@
+ };
+ 
+ static struct nan_test_case three_way_ndp_two_way_ndl_chan_6 = {
+-	.name = "Recover an open NDP after one lost Response and Confirm",
+-	.lose_first_ndp_tx = true,
++	.name = "Recover an open NDP after two lost Responses and Confirms",
++	.open_ndp_tx_losses = 2,
+ 	.pub_conf = {
+ 		.schedule_cb = nan_test_schedule_cb_all_ndc,
+ 		.get_chans_cb = nan_test_get_chans_default,
