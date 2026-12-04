@@ -1,0 +1,380 @@
+Subject: [PATCH] NAN: Recover an open NDP Response for a known pending transaction
+
+Reject a missing transmitter before updating peer state. On open links,
+report an unattributed Request as a rediscovery hint and match an
+accepted Response only against a unique outstanding transaction whose
+responder NDI the caller previously verified. Bound the waiting time
+for such a warm Request.
+
+Upstream-Status: Pending
+---
+--- a/src/nan/nan.c
++++ b/src/nan/nan.c
+@@ -2386,6 +2386,79 @@
+ }
+ 
+ 
++/* Match only a response to our current open transaction. The caller supplied
++ * the expected remote NDI when it initiated the request. */
++static struct nan_peer *
++nan_match_open_response(struct nan_data *nan, const struct nan_msg *msg)
++{
++	const struct ieee80211_ndp *attr;
++	size_t len;
++	struct nan_peer *peer, *matched = NULL;
++
++	if (msg->mgmt->u.action.category != WLAN_ACTION_PUBLIC ||
++	    msg->oui_subtype != NAN_SUBTYPE_DATA_PATH_RESPONSE ||
++	    !ether_addr_equal(msg->mgmt->da, nan->cfg->nmi_addr) ||
++	    !ether_addr_equal(msg->mgmt->bssid, nan->cluster_id) ||
++	    (msg->attrs.ndpe && msg->attrs.ndp))
++		return NULL;
++	attr = (const void *) (msg->attrs.ndpe ? msg->attrs.ndpe : msg->attrs.ndp);
++	len = msg->attrs.ndpe ? msg->attrs.ndpe_len : msg->attrs.ndp_len;
++	if (!attr || len < sizeof(*attr) + ETH_ALEN ||
++	    attr->type_and_status != (NAN_NDP_TYPE_RESPONSE |
++				      (NAN_NDP_STATUS_ACCEPTED << NAN_NDP_STATUS_POS)) ||
++	    !(attr->ndp_ctrl & NAN_NDP_CTRL_RESPONDER_NDI_PRESENT) ||
++	    (attr->ndp_ctrl & (NAN_NDP_CTRL_SECURITY_PRESENT |
++			       NAN_NDP_CTRL_PUBLISH_ID_PRESENT)) ||
++	    is_zero_ether_addr(attr->optional) || is_multicast_ether_addr(attr->optional))
++		return NULL;
++
++	dl_list_for_each(peer, &nan->peer_list, struct nan_peer, list) {
++		const struct nan_ndp_setup *s = &peer->ndp_setup;
++		if (!s->ndp || !s->ndp->initiator || s->ndp->connected ||
++		    s->state != NAN_NDP_STATE_REQ_SENT || s->sec.present ||
++		    (peer->pairing.flags & NAN_PAIRING_FLAG_PAIRED) ||
++		    !dl_list_empty(&peer->ndps) ||
++		    s->ndp->ndp_id != attr->ndp_id ||
++		    s->dialog_token != attr->dialog_token ||
++		    !ether_addr_equal(s->ndp->init_ndi, attr->initiator_ndi) ||
++		    !ether_addr_equal(s->expected_peer_ndi, attr->optional))
++			continue;
++		if (matched)
++			return NULL;
++		matched = peer;
++	}
++	return matched;
++}
++
++
++static void nan_report_unattributed_request(struct nan_data *nan,
++					    const struct ieee80211_mgmt *mgmt,
++					    size_t len)
++{
++	struct nan_msg msg;
++	const struct ieee80211_ndp *ndp;
++
++	if (!nan->cfg->unattributed_request ||
++	    mgmt->u.action.category != WLAN_ACTION_PUBLIC ||
++	    mgmt->u.action.u.naf.subtype != NAN_SUBTYPE_DATA_PATH_REQUEST ||
++	    !ether_addr_equal(mgmt->da, nan->cfg->nmi_addr) ||
++	    !ether_addr_equal(mgmt->bssid, nan->cluster_id) ||
++	    nan_parse_naf(nan, mgmt, len, &msg))
++		return;
++
++	ndp = (const void *) (msg.attrs.ndpe ? msg.attrs.ndpe : msg.attrs.ndp);
++	if (ndp && !(msg.attrs.ndp && msg.attrs.ndpe) &&
++	    ndp->type_and_status == 0 && ndp->ndp_id &&
++	    (ndp->ndp_ctrl & NAN_NDP_CTRL_PUBLISH_ID_PRESENT) &&
++	    !(ndp->ndp_ctrl & NAN_NDP_CTRL_SECURITY_PRESENT) &&
++	    !is_zero_ether_addr(ndp->initiator_ndi) &&
++	    !is_multicast_ether_addr(ndp->initiator_ndi))
++		nan->cfg->unattributed_request(nan->cfg->cb_ctx,
++					       ndp->initiator_ndi);
++	nan_attrs_clear(nan, &msg.attrs);
++}
++
++
+ /*
+  * nan_action_rx - Process a received NAN Action Frame
+  * @nan: NAN module context from nan_init()
+@@ -2401,8 +2474,27 @@
+ 	enum nan_subtype resp_oui = NAN_SUBTYPE_INVALID;
+ 	int ret;
+ 
+-	if (!nan_ndp_supported(nan))
+-		return -1;
++	if (len < IEEE80211_MIN_ACTION_LEN(naf) || !nan_ndp_supported(nan))
++		return -1;
++
++	/* An absent transmitter cannot identify an NMI or an established NDI. */
++	if (is_zero_ether_addr(mgmt->sa)) {
++		if (mgmt->u.action.u.naf.subtype != NAN_SUBTYPE_DATA_PATH_RESPONSE) {
++			nan_report_unattributed_request(nan, mgmt, len);
++			return -1;
++		}
++		if (nan_parse_naf(nan, mgmt, len, &msg))
++			return -1;
++		peer = nan_match_open_response(nan, &msg);
++		ret = -1;
++		if (peer) {
++			wpa_printf(MSG_INFO, "NAN: Matched open Response for pending NDP with " MACSTR,
++				   MAC2STR(peer->nmi_addr));
++			/* Preserve the peer information learned from addressed frames. */
++			ret = nan_action_rx_ndp(nan, peer, &msg, NAN_SUBTYPE_DATA_PATH_CONFIRM);
++		}
++		goto done;
++	}
+ 
+ 	nan_action_substitute_src(nan, mgmt, len);
+ 
+@@ -2779,7 +2871,15 @@
+ 		}
+ 
+ 		naf_oui = NAN_SUBTYPE_DATA_PATH_REQUEST;
+-		timeout = NAN_NDP_SETUP_TIMEOUT_LONG;
++		/* A known peer with an open setup can ACK a Request that its
++		 * supplicant cannot process. Bound a single warm attempt so
++		 * a fresh transaction can use the next discovery windows. */
++		if (!is_zero_ether_addr(peer->ndp_setup.expected_peer_ndi) &&
++		    !peer->ndp_setup.sec.present &&
++		    !(peer->pairing.flags & NAN_PAIRING_FLAG_PAIRED))
++			timeout = 4;
++		else
++			timeout = NAN_NDP_SETUP_TIMEOUT_LONG;
+ 		ret = nan_configure_peer_schedule(nan, peer, &nan->sched);
+ 		if (ret) {
+ 			nan_ndp_setup_stop(nan, peer);
+@@ -3772,6 +3872,7 @@
+ 	end = buf + buflen;
+ 
+ 	ret = os_snprintf(pos, end - pos,
++			  "open_response_match=1\n"
+ 			  "nan_started=%d\n"
+ 			  "nmi=" MACSTR "\n"
+ 			  "cluster_id=" MACSTR "\n",
+--- a/src/nan/nan.h
++++ b/src/nan/nan.h
+@@ -253,6 +253,7 @@
+ 
+ 	union {
+ 		struct nan_ndp_setup_req {
++			u8 expected_peer_ndi[ETH_ALEN];
+ 			bool allow_two_way;
+ 			u8 publish_inst_id;
+ 			u8 service_id[NAN_SERVICE_ID_LEN];
+@@ -510,6 +511,10 @@
+ 	 */
+ 	int (*update_config)(void *ctx,
+ 			     const struct nan_cluster_config *config);
++
++	/* An open Request arrived without a transmitter address. The NDI is
++	 * a hint for independently rediscovering a known peer. */
++	void (*unattributed_request)(void *ctx, const u8 *initiator_ndi);
+ 
+ 	/**
+ 	 * ndp_action_notif - Notify NDP action is required
+--- a/src/nan/nan_i.h
++++ b/src/nan/nan_i.h
+@@ -187,6 +187,7 @@
+ 	struct nan_ndp *ndp;
+ 	enum nan_ndp_state state;
+ 	enum nan_ndp_status status;
++	u8 expected_peer_ndi[ETH_ALEN];
+ 	u8 dialog_token;
+ 	u8 publish_inst_id;
+ 	bool conf_req;
+--- a/src/nan/nan_ndp.c
++++ b/src/nan/nan_ndp.c
+@@ -118,6 +118,8 @@
+ 		return -1;
+ 	}
+ 
++	os_memcpy(peer->ndp_setup.expected_peer_ndi, params->u.req.expected_peer_ndi,
++		  ETH_ALEN);
+ 	peer->ndp_setup.dialog_token = nan_get_next_dialog_token(nan);
+ 	peer->ndp_setup.publish_inst_id = params->u.req.publish_inst_id;
+ 	os_memcpy(peer->ndp_setup.service_id, params->u.req.service_id,
+--- a/src/nan/nan_module_tests.c
++++ b/src/nan/nan_module_tests.c
+@@ -96,6 +96,8 @@
+ 	unsigned int dw_retries;
+ 	bool allow_two_way;
+ 	u8 confirms;
++	bool recover_response;
++	unsigned int recovered;
+ 	bool crossed;
+ 	u8 yielded;
+ };
+@@ -706,9 +708,82 @@
+ 	wpa_hexdump(MSG_DEBUG, "NAN Test: NAF:", wpabuf_head(data),
+ 		    wpabuf_len(data));
+ 
++	/* A valid open Request whose transmitter was lost must not create
++	 * an all-zero peer or consume the valid Request that follows. */
++	if (((const struct ieee80211_mgmt *) wpabuf_head(data))->u.action.u.naf.subtype ==
++	    NAN_SUBTYPE_DATA_PATH_REQUEST) {
++		struct wpabuf *copy = wpabuf_dup(data);
++		struct ieee80211_mgmt *mgmt;
++
++		if (!copy) {
++			wpabuf_free(data);
++			return -1;
++		}
++		mgmt = wpabuf_mhead(copy);
++		struct nan_msg msg;
++		const struct ieee80211_ndp *ndp;
++		u8 expected[ETH_ALEN] = {};
++
++		if (nan_parse_naf(dev->nan, mgmt, wpabuf_len(copy), &msg)) {
++			wpabuf_free(copy);
++			wpabuf_free(data);
++			return -1;
++		}
++		ndp = (const void *) (msg.attrs.ndpe ? msg.attrs.ndpe : msg.attrs.ndp);
++		if (ndp && mgmt->u.action.category == WLAN_ACTION_PUBLIC &&
++		    !(ndp->ndp_ctrl & NAN_NDP_CTRL_SECURITY_PRESENT))
++			os_memcpy(expected, ndp->initiator_ndi, ETH_ALEN);
++		nan_attrs_clear(dev->nan, &msg.attrs);
++		os_memset(dev->hinted_ndi, 0, ETH_ALEN);
++		os_memset(mgmt->sa, 0, ETH_ALEN);
++		ret = nan_action_rx(dev->nan, mgmt, wpabuf_len(copy));
++		if (ret >= 0 || nan_get_peer(dev->nan, mgmt->sa) ||
++		    os_memcmp(expected, dev->hinted_ndi, ETH_ALEN)) {
++			wpa_printf(MSG_ERROR, "NAN test: zero-address NAF accepted");
++			wpabuf_free(copy);
++			wpabuf_free(data);
++			return -1;
++		}
++		wpabuf_free(copy);
++	}
++	if (dev->global->recover_response &&
++	    ((const struct ieee80211_mgmt *) wpabuf_head(data))->u.action.u.naf.subtype ==
++	    NAN_SUBTYPE_DATA_PATH_RESPONSE) {
++		struct ieee80211_mgmt *mgmt = wpabuf_mhead(data);
++		struct nan_msg msg;
++		struct ieee80211_ndp *ndp;
++		int bad_id, bad_ndi, bad_dest;
++
++		if (nan_parse_naf(dev->nan, mgmt, wpabuf_len(data), &msg))
++			goto fail_response;
++		ndp = (void *) (msg.attrs.ndpe ? msg.attrs.ndpe : msg.attrs.ndp);
++		if (!ndp || (msg.attrs.ndpe ? msg.attrs.ndpe_len : msg.attrs.ndp_len)
++		    < sizeof(*ndp) + ETH_ALEN) {
++			nan_attrs_clear(dev->nan, &msg.attrs);
++			goto fail_response;
++		}
++		nan_attrs_clear(dev->nan, &msg.attrs);
++		os_memset(mgmt->sa, 0, ETH_ALEN);
++		ndp->ndp_id ^= 1;
++		bad_id = nan_action_rx(dev->nan, mgmt, wpabuf_len(data));
++		ndp->ndp_id ^= 1;
++		ndp->optional[5] ^= 2;
++		bad_ndi = nan_action_rx(dev->nan, mgmt, wpabuf_len(data));
++		ndp->optional[5] ^= 2;
++		mgmt->da[5] ^= 2;
++		bad_dest = nan_action_rx(dev->nan, mgmt, wpabuf_len(data));
++		mgmt->da[5] ^= 2;
++		if (bad_id >= 0 || bad_ndi >= 0 || bad_dest >= 0 ||
++		    nan_get_peer(dev->nan, mgmt->sa))
++			goto fail_response;
++		dev->global->recovered++;
++	}
+ 	ret = nan_action_rx(dev->nan, wpabuf_head(data), wpabuf_len(data));
+ 	wpabuf_free(data);
+ 	return ret;
++fail_response:
++	wpabuf_free(data);
++	return -1;
+ }
+ 
+ 
+@@ -943,6 +1018,14 @@
+  * nan_test_dev_init - Initialize a test device instance
+  * @dev: the instance of the device to initialize
+  */
++static void nan_test_unattributed_request(void *ctx, const u8 *ndi)
++{
++	struct nan_device *dev = ctx;
++
++	os_memcpy(dev->hinted_ndi, ndi, ETH_ALEN);
++}
++
++
+ static int nan_test_dev_init(struct nan_device *dev)
+ {
+ 	struct nan_config nan;
+@@ -950,6 +1033,7 @@
+ 	os_memset(&nan, 0, sizeof(nan));
+ 	os_memcpy(nan.nmi_addr, dev->nmi, ETH_ALEN);
+ 	nan.cb_ctx = dev;
++	nan.unattributed_request = nan_test_unattributed_request;
+ 
+ 	nan.start = nan_test_start_cb;
+ 	nan.update_config = nan_test_update_cb;
+@@ -1124,6 +1208,10 @@
+ 
+ 	params->type = NAN_NDP_ACTION_REQ;
+ 	params->u.req.allow_two_way = sub->global->allow_two_way;
++	if (sub->global->recover_response)
++		os_memcpy(params->u.req.expected_peer_ndi,
++			  ether_addr_equal(pub_nmi, g_pub_nmi) ? g_pub_ndi : g_sub_ndi,
++			  ETH_ALEN);
+ 	os_memcpy(params->ndp_id.peer_nmi, pub_nmi, ETH_ALEN);
+ 	os_memcpy(params->ndp_id.init_ndi, sub->ndi, ETH_ALEN);
+ 	params->ndp_id.id = ++sub->counter;
+@@ -1309,6 +1397,7 @@
+ 		nan_test_global_init(&global);
+ 		global.crossed = curr_tc->crossed;
+ 		global.allow_two_way = curr_tc->allow_two_way;
++		global.recover_response = curr_tc->allow_two_way && !curr_tc->expected_confirms;
+ 		global.lose_request = curr_tc->lose_first_ndp_tx ? 2 : 0;
+ 		global.lose_response = curr_tc->lose_first_ndp_tx ? 2 : 0;
+ 		global.lose_confirm = curr_tc->lose_first_ndp_tx ? 2 : 0;
+@@ -1360,6 +1449,8 @@
+ 
+ 		if (curr_tc->crossed)
+ 			failed |= global.yielded != 1;
++		if (global.recover_response && !global.recovered)
++			failed = true;
+ 		if (curr_tc->allow_two_way)
+ 			failed |= global.confirms != curr_tc->expected_confirms;
+ 		if (curr_tc->lose_first_ndp_tx)
+--- a/src/nan/nan_module_tests.h
++++ b/src/nan/nan_module_tests.h
+@@ -112,6 +112,7 @@
+ 
+ 	size_t n_ndps;
+ 
++	u8 hinted_ndi[ETH_ALEN];
+ 	bool connected_notify_received;
+ 	bool disconnected_notify_received;
+ 
+--- a/wpa_supplicant/nan_supplicant.c
++++ b/wpa_supplicant/nan_supplicant.c
+@@ -345,6 +345,13 @@
+ }
+ 
+ 
++static void wpas_nan_unattributed_request(void *ctx, const u8 *initiator_ndi)
++{
++	wpa_msg(ctx, MSG_INFO, "NAN-UNATTRIBUTED-REQUEST init_ndi=" MACSTR,
++		MAC2STR(initiator_ndi));
++}
++
++
+ static void
+ wpas_nan_ndp_action_notif_cb(void *ctx,
+ 			     struct nan_ndp_action_notif_params *params)
+@@ -1345,6 +1352,7 @@
+ 
+ 		wpa_printf(MSG_DEBUG, "NAN: NDP support enabled");
+ 
++		nan.unattributed_request = wpas_nan_unattributed_request;
+ 		nan.ndp_action_notif = wpas_nan_ndp_action_notif_cb;
+ 		nan.ndp_connected = wpas_nan_ndp_connected_cb;
+ 		nan.ndp_disconnected = wpas_nan_ndp_disconnected_cb;
+@@ -2932,6 +2940,11 @@
+ 
+ 			os_memcpy(ndp.ndp_id.init_ndi, ndi_wpa_s->own_addr,
+ 				  ETH_ALEN);
++		} else if (os_strcmp(token, "expected_peer_ndi") == 0) {
++			if (hwaddr_aton(pos, ndp.u.req.expected_peer_ndi) ||
++			    is_zero_ether_addr(ndp.u.req.expected_peer_ndi) ||
++			    is_multicast_ether_addr(ndp.u.req.expected_peer_ndi))
++				goto fail;
+ 		} else if (os_strcmp(token, "peer_nmi") == 0) {
+ 			if (hwaddr_aton(pos, ndp.ndp_id.peer_nmi) < 0) {
+ 				wpa_printf(MSG_INFO,
