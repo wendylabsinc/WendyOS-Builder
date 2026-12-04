@@ -1,0 +1,273 @@
+Subject: [PATCH] NAN: Resolve crossed open NDP requests for one service
+
+Allow two-message open setup when the peer accepts our schedule.
+When both ends initiate the same service, use NMI order to select one
+transaction. Paired, secure and counterproposal exchanges still require
+their ordinary confirmations.
+
+Upstream-Status: Pending
+---
+--- a/src/nan/nan.c
++++ b/src/nan/nan.c
+@@ -24,9 +24,6 @@
+ 
+ static void nan_peer_state_timeout(void *eloop_ctx, void *timeout_ctx);
+ static void nan_idle_period_timeout(void *eloop_ctx, void *timeout_ctx);
+-static void nan_ndp_disconnected(struct nan_data *nan, struct nan_peer *peer,
+-				 enum nan_reason reason,
+-				 bool locally_generated);
+ static void nan_set_peer_timeout(struct nan_data *nan, struct nan_peer *peer,
+ 				 unsigned int sec, unsigned int usec);
+ static int nan_action_send(struct nan_data *nan, struct nan_peer *peer,
+@@ -2158,7 +2155,7 @@
+ }
+ 
+ 
+-static void nan_ndp_disconnected(struct nan_data *nan, struct nan_peer *peer,
++void nan_ndp_disconnected(struct nan_data *nan, struct nan_peer *peer,
+ 				 enum nan_reason reason,
+ 				 bool locally_generated)
+ {
+@@ -2805,6 +2802,10 @@
+ 			ret = nan_ndl_setup(nan, peer, params,
+ 					    peer->ndp_setup.dialog_token);
+ 			if (!ret) {
++				/* A schedule counterproposal still needs a Confirm. */
++				if (peer->ndl->status == NAN_NDL_STATUS_CONTINUED &&
++				    peer->ndp_setup.status == NAN_NDP_STATUS_ACCEPTED)
++					peer->ndp_setup.status = NAN_NDP_STATUS_CONTINUED;
+ 				ret = nan_configure_peer_schedule(nan, peer,
+ 								  &nan->sched);
+ 				if (ret)
+--- a/src/nan/nan.h
++++ b/src/nan/nan.h
+@@ -253,6 +253,7 @@
+ 
+ 	union {
+ 		struct nan_ndp_setup_req {
++			bool allow_two_way;
+ 			u8 publish_inst_id;
+ 			u8 service_id[NAN_SERVICE_ID_LEN];
+ 		} req;
+--- a/src/nan/nan_i.h
++++ b/src/nan/nan_i.h
+@@ -725,6 +725,9 @@
+ 			    struct nan_msg *msg);
+ int nan_ndp_add_ndp_attr(struct nan_data *nan, struct nan_peer *peer,
+ 			 struct wpabuf *buf);
++void nan_ndp_disconnected(struct nan_data *nan, struct nan_peer *peer,
++				 enum nan_reason reason,
++				 bool locally_generated);
+ void nan_ndp_setup_reset(struct nan_data *nan, struct nan_peer *peer);
+ void nan_ndp_setup_failure(struct nan_data *nan, struct nan_peer *peer,
+ 			   enum nan_reason reason, bool reset_state);
+--- a/src/nan/nan_ndp.c
++++ b/src/nan/nan_ndp.c
+@@ -123,8 +123,9 @@
+ 	os_memcpy(peer->ndp_setup.service_id, params->u.req.service_id,
+ 		  NAN_SERVICE_ID_LEN);
+ 
+-	/* Require confirmation for all locally initiated NDPs */
+-	peer->ndp_setup.conf_req = 1;
++	/* Secure paths still require key confirmation. */
++	peer->ndp_setup.conf_req = !params->u.req.allow_two_way ||
++		params->sec.csid || (peer->pairing.flags & NAN_PAIRING_FLAG_PAIRED);
+ 
+ 	/* Store service specific information */
+ 	ret = nan_ndp_ssi(nan, &peer->ndp_setup, params->ssi, params->ssi_len);
+@@ -346,13 +347,7 @@
+ {
+ 	struct nan_ndp_setup *ndp_setup = &peer->ndp_setup;
+ 	u16 exp_len = sizeof(struct ieee80211_ndp);
+-	u8 publish_inst_id;
+-
+-	if (ndp_setup->ndp) {
+-		wpa_printf(MSG_DEBUG,
+-			   "NAN: NDP: req: While already WIP with peer");
+-		return -1;
+-	}
++	u8 publish_inst_id, service_id[NAN_SERVICE_ID_LEN];
+ 
+ 	if (!(ndp_attr->ndp_ctrl & NAN_NDP_CTRL_PUBLISH_ID_PRESENT)) {
+ 		wpa_printf(MSG_DEBUG,
+@@ -370,12 +365,37 @@
+ 
+ 	publish_inst_id = *ndp_attr->optional;
+ 	if (!nan_publish_instance_id_valid(nan, publish_inst_id,
+-					   ndp_setup->service_id)) {
++					   service_id)) {
+ 		wpa_printf(MSG_DEBUG,
+ 			   "NAN: NDP: req: Invalid publish instance ID=%u",
+ 			publish_inst_id);
+ 		return -1;
+ 	}
++
++	if (ndp_setup->ndp) {
++		/* One setup slot is shared in both directions. For two open
++		 * Requests for the same service, the lower NMI initiates. */
++		if (!ndp_setup->ndp->initiator || ndp_setup->ndp->connected ||
++		    (ndp_setup->state != NAN_NDP_STATE_START &&
++		     ndp_setup->state != NAN_NDP_STATE_REQ_SENT) ||
++		    ndp_setup->sec.present || ndp_setup->conf_req ||
++		    (peer->pairing.flags & NAN_PAIRING_FLAG_PAIRED) ||
++		    (ndp_attr->ndp_ctrl & (NAN_NDP_CTRL_SECURITY_PRESENT |
++					   NAN_NDP_CTRL_CONFIRM_REQUIRED)) ||
++		    status != NAN_NDP_STATUS_CONTINUED ||
++		    !ndp_attr->ndp_id || is_zero_ether_addr(ndp_attr->initiator_ndi) ||
++		    is_multicast_ether_addr(ndp_attr->initiator_ndi) ||
++		    os_memcmp(service_id, ndp_setup->service_id, NAN_SERVICE_ID_LEN) ||
++		    !dl_list_empty(&peer->ndps))
++			return -1;
++		if (os_memcmp(nan->cfg->nmi_addr, peer->nmi_addr, ETH_ALEN) <= 0)
++			return 1;
++
++		wpa_printf(MSG_DEBUG, "NAN: Yield crossed open Request to " MACSTR,
++			   MAC2STR(peer->nmi_addr));
++		nan_ndp_disconnected(nan, peer, NAN_REASON_UNSPECIFIED_REASON, true);
++	}
++	os_memcpy(ndp_setup->service_id, service_id, NAN_SERVICE_ID_LEN);
+ 
+ 	/* Note: The QoS setting should be set in the response. */
+ 	ndp_setup->ndp = nan_ndp_alloc(nan, peer, 0,
+--- a/src/nan/nan_module_tests.c
++++ b/src/nan/nan_module_tests.c
+@@ -94,6 +94,10 @@
+ 	u8 lose_response;
+ 	u8 lose_confirm;
+ 	unsigned int dw_retries;
++	bool allow_two_way;
++	u8 confirms;
++	bool crossed;
++	u8 yielded;
+ };
+ 
+ #define DEV_NOT_INIT_ERR(_dev)                                        \
+@@ -672,6 +676,13 @@
+ 
+ 	wpa_printf(MSG_INFO, "%s: %s: Enter", dev->name, __func__);
+ 
++	if (dev->global->crossed && locally_generated && failure &&
++	    ether_addr_equal(dev->nmi, g_sub_nmi) &&
++	    ether_addr_equal(ndp_id->init_ndi, g_sub_ndi) &&
++	    is_zero_ether_addr(peer_ndi)) {
++		dev->global->yielded++;
++		return;
++	}
+ 	nan_test_ndp_action(dev, NAN_TEST_NDP_NOTIFY_DISCONNECTED,
+ 			    ndp_id, 0, NULL, 0, NAN_CS_NONE, NULL);
+ 
+@@ -819,6 +830,8 @@
+ 	os_memcpy(tx_status->dst, dst, ETH_ALEN);
+ 	tx_status->acked = 1;
+ 	mgmt = wpabuf_head(data);
++	if (mgmt->u.action.u.naf.subtype == NAN_SUBTYPE_DATA_PATH_CONFIRM)
++		dev->global->confirms++;
+ 	if (mgmt->u.action.u.naf.subtype == NAN_SUBTYPE_DATA_PATH_REQUEST &&
+ 	    dev->global->lose_request) {
+ 		dev->global->lose_request--;
+@@ -1110,6 +1123,7 @@
+ 	}
+ 
+ 	params->type = NAN_NDP_ACTION_REQ;
++	params->u.req.allow_two_way = sub->global->allow_two_way;
+ 	os_memcpy(params->ndp_id.peer_nmi, pub_nmi, ETH_ALEN);
+ 	os_memcpy(params->ndp_id.init_ndi, sub->ndi, ETH_ALEN);
+ 	params->ndp_id.id = ++sub->counter;
+@@ -1293,6 +1307,8 @@
+ 			   curr_tc->name);
+ 
+ 		nan_test_global_init(&global);
++		global.crossed = curr_tc->crossed;
++		global.allow_two_way = curr_tc->allow_two_way;
+ 		global.lose_request = curr_tc->lose_first_ndp_tx ? 2 : 0;
+ 		global.lose_response = curr_tc->lose_first_ndp_tx ? 2 : 0;
+ 		global.lose_confirm = curr_tc->lose_first_ndp_tx ? 2 : 0;
+@@ -1317,6 +1333,14 @@
+ 		for (i = 0; i < sub->conf->n_ndps; i++) {
+ 			int ret = nan_test_ndp_request(sub, g_pub_nmi);
+ 
++			if (!ret && curr_tc->crossed) {
++				struct nan_device *pub =
++					dl_list_first(&global.devs, struct nan_device, list);
++				if (pub == sub)
++					pub = dl_list_last(&global.devs, struct nan_device, list);
++				ret = nan_test_ndp_request(pub, g_sub_nmi);
++			}
++
+ 			if (!ret)
+ 				ret = nan_test_run_actions(&global);
+ 
+@@ -1334,6 +1358,10 @@
+ 			}
+ 		}
+ 
++		if (curr_tc->crossed)
++			failed |= global.yielded != 1;
++		if (curr_tc->allow_two_way)
++			failed |= global.confirms != curr_tc->expected_confirms;
+ 		if (curr_tc->lose_first_ndp_tx)
+ 			failed |= global.dw_retries != 3;
+ 		failed |= global.lose_request || global.lose_response ||
+--- a/src/nan/nan_module_tests.h
++++ b/src/nan/nan_module_tests.h
+@@ -132,6 +132,9 @@
+ 	struct nan_test_dev_conf pub_conf;
+ 	struct nan_test_dev_conf sub_conf;
+ 	bool lose_first_ndp_tx;
++	bool allow_two_way;
++	u8 expected_confirms;
++	bool crossed;
+ };
+ 
+ const struct nan_test_case * nan_test_case_get_next(void);
+--- a/src/nan/nan_module_test_cases.c
++++ b/src/nan/nan_module_test_cases.c
+@@ -174,7 +174,10 @@
+ 
+ 
+ static struct nan_test_case three_way_ndp_two_way_ndl_chan_149 = {
+-	.name = "Three way NDP and two way NDL channel 149",
++	.name = "Crossed two way open NDP and accepted NDL channel 149",
++	.crossed = true,
++	.allow_two_way = true,
++	.expected_confirms = 0,
+ 	.pub_conf = {
+ 		.schedule_cb = nan_test_schedule_cb_all_ndc,
+ 		.get_chans_cb = nan_test_get_chans_default,
+@@ -194,7 +197,7 @@
+ 		.pot_avail_len = 13,
+ 	},
+ 	.sub_conf = {
+-		.schedule_cb = nan_test_schedule_cb_all_no_ndc,
++		.schedule_cb = nan_test_schedule_cb_all_ndc,
+ 		.get_chans_cb = nan_test_get_chans_default,
+ 		.n_ndps = 1,
+ 		.ndp_confs = {
+@@ -314,6 +317,8 @@
+ };
+ 
+ static struct nan_test_case three_way_ndp_three_way_ndl = {
++	.allow_two_way = true,
++	.expected_confirms = 1,
+ 	.name = "Three way NDP and three way NDL",
+ 	.pub_conf = {
+ 		.schedule_cb = nan_test_schedule_cb_all_ndc,
+@@ -384,6 +389,8 @@
+ 
+ 
+ static struct nan_test_case four_way_ndp_two_way_ndl_chan_149_ccm_128 = {
++	.allow_two_way = true,
++	.expected_confirms = 1,
+ 	.name = "Four way NDP and two way NDL channel 149 with CCMP 128",
+ 	.pub_conf = {
+ 		.schedule_cb = nan_test_schedule_cb_all_ndc,
+--- a/wpa_supplicant/nan_supplicant.c
++++ b/wpa_supplicant/nan_supplicant.c
+@@ -3061,6 +3061,7 @@
+ 		}
+ 	}
+ 
++	ndp.u.req.allow_two_way = true;
+ 	wpa_printf(MSG_DEBUG, "NAN: Requesting NDP with peer " MACSTR
+ 		   " using handle %d", MAC2STR(ndp.ndp_id.peer_nmi),
+ 		   ndp.u.req.publish_inst_id);
