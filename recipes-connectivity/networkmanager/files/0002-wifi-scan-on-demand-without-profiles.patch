@@ -1,0 +1,85 @@
+Subject: [PATCH] wifi: use explicit scans on devices without Wi-Fi profiles
+
+An empty Wi-Fi profile list gives periodic scans no reconnection target.
+These scans can also interrupt other traffic on a shared radio.
+Honor explicit scan requests and resume automatic scans as soon as the
+first Wi-Fi profile is installed.
+
+Upstream-Status: Inappropriate [WendyOS scan policy]
+---
+--- a/src/core/devices/wifi/nm-device-wifi.c
++++ b/src/core/devices/wifi/nm-device-wifi.c
+@@ -500,6 +500,19 @@
+ }
+ 
+ static gboolean
++has_wifi_profile(NMDeviceWifi *self)
++{
++    NMSettingsConnection *const *profiles;
++
++    profiles = nm_settings_get_connections(nm_device_get_settings(NM_DEVICE(self)), NULL);
++    for (guint i = 0; profiles[i]; i++) {
++        if (nm_connection_get_setting_wireless(nm_settings_connection_get_connection(profiles[i])))
++            return TRUE;
++    }
++    return FALSE;
++}
++
++static gboolean
+ _scan_notify_allowed(NMDeviceWifi *self, NMTernary do_kickoff)
+ {
+     NMDeviceWifiPrivate *priv = NM_DEVICE_WIFI_GET_PRIVATE(self);
+@@ -522,9 +535,11 @@
+          * Explicit scans are allowed however. */
+         explicit_allowed = TRUE;
+     } else if (NM_IN_SET(state, NM_DEVICE_STATE_DISCONNECTED, NM_DEVICE_STATE_FAILED)) {
+-        /* Can always scan when disconnected */
++        /* A network picker can request a scan even on an unprovisioned
++         * device. Periodic scans only help reconnection if a Wi-Fi profile
++         * exists and otherwise consume airtime on a shared radio. */
+         explicit_allowed = TRUE;
+-        periodic_allowed = TRUE;
++        periodic_allowed = has_wifi_profile(self);
+     } else if (NM_IN_SET(state, NM_DEVICE_STATE_ACTIVATED)) {
+         /* Prohibit periodic scans when connected; we ask the supplicant to
+          * background scan for us, unless the connection is locked to a specific
+@@ -3916,16 +3931,39 @@
+     priv->hidden_probe_scan_warn            = TRUE;
+     priv->mode                              = _NM_802_11_MODE_INFRA;
+     priv->wowlan_restore                    = _NM_SETTING_WIRELESS_WAKE_ON_WLAN_IGNORE;
++}
++
++static void
++wifi_profile_changed(NMSettings *settings, NMSettingsConnection *profile, NMDeviceWifi *self)
++{
++    _scan_notify_allowed(self, NM_TERNARY_DEFAULT);
+ }
+ 
+ static void
++wifi_profile_updated(NMSettings *settings, NMSettingsConnection *profile,
++                     guint update_reason, NMDeviceWifi *self)
++{
++    wifi_profile_changed(settings, profile, self);
++}
++
++static void
+ constructed(GObject *object)
+ {
+     NMDeviceWifi        *self = NM_DEVICE_WIFI(object);
+     NMDeviceWifiPrivate *priv = NM_DEVICE_WIFI_GET_PRIVATE(self);
+ 
++    NMSettings *settings;
++
+     G_OBJECT_CLASS(nm_device_wifi_parent_class)->constructed(object);
++    settings = nm_device_get_settings(NM_DEVICE(self));
+ 
++    g_signal_connect_object(settings, NM_SETTINGS_SIGNAL_CONNECTION_ADDED,
++                            G_CALLBACK(wifi_profile_changed), self, 0);
++    g_signal_connect_object(settings, NM_SETTINGS_SIGNAL_CONNECTION_REMOVED,
++                            G_CALLBACK(wifi_profile_changed), self, 0);
++    g_signal_connect_object(settings, NM_SETTINGS_SIGNAL_CONNECTION_UPDATED,
++                            G_CALLBACK(wifi_profile_updated), self, 0);
++
+     if (priv->capabilities & _NM_WIFI_DEVICE_CAP_AP)
+         _LOGI(LOGD_PLATFORM | LOGD_WIFI, "driver supports Access Point (AP) mode");
+ 
