@@ -1,0 +1,94 @@
+Subject: [PATCH] wifi: preserve NAN peer rates on slot-only updates
+
+NAN peer schedules can update slot timing and sequence numbers without
+changing rate capabilities. Tell the driver when the negotiated channels,
+widths and receive chains are unchanged, so that iwlwifi can update the
+peer schedule without reprogramming the same TLC settings. Keep the full
+configuration path for a new peer, PHY transitions and hardware recovery.
+
+Upstream-Status: Pending
+---
+diff --git a/drivers/net/wireless/intel/iwlwifi/mld/nan.c b/drivers/net/wireless/intel/iwlwifi/mld/nan.c
+--- a/drivers/net/wireless/intel/iwlwifi/mld/nan.c
++++ b/drivers/net/wireless/intel/iwlwifi/mld/nan.c
+@@ -1007,7 +1007,7 @@
+ 	}
+ 
+ 	ret = iwl_mld_send_cmd(mld, &hcmd);
+-	if (ret)
++	if (ret || sched->rate_caps_unchanged)
+ 		return ret;
+ 
+ 	/* Program rates after the firmware accepts this peer's schedule. */
+diff --git a/include/net/mac80211.h b/include/net/mac80211.h
+--- a/include/net/mac80211.h
++++ b/include/net/mac80211.h
+@@ -961,6 +961,9 @@
+  * @maps: array of peer schedule maps. Invalid slots have map_id set to
+  *	%CFG80211_NAN_INVALID_MAP_ID.
+  * @n_channels: number of valid channel entries in @channels
++ * @rate_caps_unchanged: the driver is notified of an updated schedule
++ *	with the same negotiated rate inputs. Valid only during the update
++ *	callback. Initial configuration and recovery leave this clear.
+  * @channels: flexible array of negotiated peer channels for this schedule
+  */
+ struct ieee80211_nan_peer_sched {
+@@ -971,6 +974,7 @@
+ 	u16 ulw_size;
+ 	struct ieee80211_nan_peer_map maps[CFG80211_NAN_MAX_PEER_MAPS];
+ 	u8 n_channels;
++	bool rate_caps_unchanged;
+ 	struct ieee80211_nan_channel channels[] __counted_by(n_channels);
+ };
+ 
+diff --git a/net/mac80211/nan.c b/net/mac80211/nan.c
+--- a/net/mac80211/nan.c
++++ b/net/mac80211/nan.c
+@@ -643,6 +643,34 @@
+ 	}
+ }
+ 
++static bool
++ieee80211_nan_peer_rate_caps_equal(const struct ieee80211_nan_peer_sched *old,
++				   const struct ieee80211_nan_peer_sched *new)
++{
++	if (!old || old->n_channels != new->n_channels)
++		return false;
++
++	for (int i = 0; i < new->n_channels; i++) {
++		const struct ieee80211_nan_channel *chan = &new->channels[i];
++		int j;
++
++		for (j = 0; j < old->n_channels; j++) {
++			const struct ieee80211_nan_channel *prev = &old->channels[j];
++
++			if (prev->chanctx_conf == chan->chanctx_conf &&
++			    prev->needed_rx_chains == chan->needed_rx_chains &&
++			    cfg80211_chandef_identical(&prev->chanreq.oper,
++						       &chan->chanreq.oper))
++				break;
++		}
++
++		if (j == old->n_channels)
++			return false;
++	}
++
++	return true;
++}
++
+ int ieee80211_nan_set_peer_sched(struct ieee80211_sub_if_data *sdata,
+ 				 struct cfg80211_nan_peer_sched *sched)
+ {
+@@ -694,9 +722,12 @@
+ 
+ 	/* Install the new schedule before calling the driver */
+ 	old_sched = sta->sta.nan_sched;
++	new_sched->rate_caps_unchanged =
++		ieee80211_nan_peer_rate_caps_equal(old_sched, new_sched);
+ 	sta->sta.nan_sched = new_sched;
+ 
+ 	ret = drv_nan_peer_sched_changed(sdata->local, sdata, sta);
++	new_sched->rate_caps_unchanged = false;
+ 	if (ret) {
+ 		/* Revert to old schedule */
+ 		sta->sta.nan_sched = old_sched;

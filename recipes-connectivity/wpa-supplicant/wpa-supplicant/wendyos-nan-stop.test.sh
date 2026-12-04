@@ -26,7 +26,7 @@ case " $* " in
     [ "${WENDYOS_NAN_TEST_STATUS_FAIL:-0}" = 0 ] || exit 1
     cat "$WENDYOS_NAN_TEST_STATE" ;;
 *" nan_status ") echo "nan_started=${WENDYOS_NAN_TEST_NAN_STARTED:-1}" ;;
-*" GET_CAPABILITY nan ") echo 'USD NAN' ;;
+*" GET_CAPABILITY nan ") echo "${WENDYOS_NAN_TEST_CAPABILITY:-USD NAN}" ;;
 *" nan_stop ") echo OK ;;
 *" nan_start ")
     if [ "${WENDYOS_NAN_TEST_START_FAIL:-0}" = 1 ]; then echo FAIL; else echo OK; fi ;;
@@ -79,6 +79,27 @@ while [ ! -S "$WENDYOS_NAN_GLOBAL_CTRL" ]; do
 done
 
 mkdir -p "$WENDYOS_NAN_RUNTIME_DIR"
+printf 'wifi_display=0\n' >"$WENDYOS_NAN_TEST_STATE"
+: >"$WENDYOS_NAN_TEST_SYSTEMCTL_LOG"
+if "$HELPER" start >"$TEST_DIR/no-parent.out" 2>"$TEST_DIR/no-parent.err"; then
+    echo 'start accepted a snapshot with no registered parent' >&2
+    exit 1
+fi
+grep -Fxq 'Waiting for a supplicant interface to check NAN capability' "$TEST_DIR/no-parent.err"
+printf 'ifname=p2p-dev-wlan0\nphyname=phy0\nnan_mgmt=0\nnan_data=0\n' >"$WENDYOS_NAN_TEST_STATE"
+if "$HELPER" start >"$TEST_DIR/p2p-only.out" 2>"$TEST_DIR/p2p-only.err"; then
+    echo 'start accepted a P2P device as its parent' >&2
+    exit 1
+fi
+grep -Fxq 'Waiting for a supplicant interface to check NAN capability' "$TEST_DIR/p2p-only.err"
+printf 'ifname=wlan0\nphyname=phy0\nnan_mgmt=0\nnan_data=0\n' >"$WENDYOS_NAN_TEST_STATE"
+if WENDYOS_NAN_TEST_CAPABILITY=USD "$HELPER" start >"$TEST_DIR/unsupported.out" 2>"$TEST_DIR/unsupported.err"; then
+    echo 'start accepted a parent without NAN capability' >&2
+    exit 1
+fi
+grep -Fxq 'No NAN-capable parent interface is available' "$TEST_DIR/unsupported.err"
+assert_absent '^restart ' "$WENDYOS_NAN_TEST_SYSTEMCTL_LOG"
+
 printf 'p2p-dev-wlan0\n' >"$WENDYOS_NAN_RUNTIME_DIR/p2p-interfaces"
 printf 'ifname=wlan0\nphyname=phy0\nnan_mgmt=0\nnan_data=0\nifname=nan0\nphyname=phy0\nnan_mgmt=1\nnan_data=0\n' >"$WENDYOS_NAN_TEST_STATE"
 : >"$WENDYOS_NAN_TEST_SYSTEMCTL_LOG"

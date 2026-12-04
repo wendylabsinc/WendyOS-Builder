@@ -4,6 +4,8 @@ FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 # Install NetworkManager configuration files
 SRC_URI += " \
     file://0001-policy-retry-saved-wifi-after-no-secrets.patch \
+    file://0002-wifi-scan-on-demand-without-profiles.patch \
+    file://0003-wifi-report-first-scan-on-completion.patch \
     file://NetworkManager.conf \
     file://00-manage-usb0.conf \
     file://10-usb-gadget.conf \

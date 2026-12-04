@@ -1,0 +1,46 @@
+Subject: [PATCH] wifi: iwlwifi: mld: size NAN aggregates for scheduled PHYs
+
+NAN data interfaces have no BSS operating channel. An A-MSDU
+notification for a NAN peer therefore triggers the fallback WARN_ON
+in the single-link BSS path even when the NAN data path is healthy.
+Use the existing multi-PHY FIFO limit for NAN data. On CDB devices
+it allows the aggregate on either LMAC, and on single-LMAC devices
+it uses the only available FIFO.
+
+Upstream-Status: Pending
+---
+diff --git a/drivers/net/wireless/intel/iwlwifi/mld/tlc.c b/drivers/net/wireless/intel/iwlwifi/mld/tlc.c
+--- a/drivers/net/wireless/intel/iwlwifi/mld/tlc.c
++++ b/drivers/net/wireless/intel/iwlwifi/mld/tlc.c
+@@ -824,8 +824,12 @@
+ 
+ 	txf = iwl_mld_mac80211_ac_to_fw_tx_fifo(ac);
+ 
+-	/* Only one link: take the lmac according to the band */
+-	if (hweight16(sta->valid_links) <= 1) {
++	/*
++	 * NAN data shares the discovery interface's scheduled PHYs and its
++	 * own link_conf has no operating channel.
++	 */
++	if (vif->type != NL80211_IFTYPE_NAN_DATA &&
++	    hweight16(sta->valid_links) <= 1) {
+ 		enum nl80211_band band;
+ 		struct ieee80211_bss_conf *link =
+ 			wiphy_dereference(mld->wiphy,
+@@ -837,14 +841,14 @@
+ 			band = link->chanreq.oper.chan->band;
+ 		lmac = iwl_mld_get_lmac_id(mld, band);
+ 
+-	/* More than one link but with 2 lmacs: take the minimum */
++	/* Multiple PHYs may transmit on either LMAC: take the minimum. */
+ 	} else if (fw_has_capa(&mld->fw->ucode_capa,
+ 			       IWL_UCODE_TLV_CAPA_CDB_SUPPORT)) {
+ 		lmac = IWL_LMAC_5G_INDEX;
+ 		result = min_t(unsigned int, result,
+ 			       mld->fwrt.smem_cfg.lmac[lmac].txfifo_size[txf] - 256);
+ 		lmac = IWL_LMAC_24G_INDEX;
+-	/* More than one link but only one lmac */
++	/* The device has only one LMAC. */
+ 	} else {
+ 		lmac = IWL_LMAC_24G_INDEX;
+ 	}

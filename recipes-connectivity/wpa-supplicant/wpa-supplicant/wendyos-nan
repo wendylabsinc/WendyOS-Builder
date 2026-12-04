@@ -130,6 +130,7 @@ require_iface_type() {
 select_nan_parent() {
     selected_parent=
     selected_radio=
+    checked_parent=0
     candidates=$(list_ifaces)
     if [ -n "$PARENT_IFACE" ]; then
         has_iface "$PARENT_IFACE" || {
@@ -141,6 +142,7 @@ select_nan_parent() {
     for candidate in $candidates; do
         # This interface must survive removal of the P2P devices.
         case "$candidate" in p2p-dev-*) continue ;; esac
+        checked_parent=1
         capabilities=$(global_cli raw "IFNAME=$candidate" GET_CAPABILITY nan) || {
             echo "Cannot query NAN capabilities for $candidate" >&2
             return 1
@@ -163,6 +165,13 @@ select_nan_parent() {
         selected_parent=$candidate
         selected_radio=$radio
     done
+    # NetworkManager can attach the station after the supplicant starts.
+    # The agent retries this startup error and stops only if a capability
+    # query actually confirmed that no usable parent supports NAN.
+    if [ "$checked_parent" -eq 0 ]; then
+        echo "Waiting for a supplicant interface to check NAN capability" >&2
+        return 1
+    fi
     [ -n "$selected_parent" ] || {
         echo "No NAN-capable parent interface is available" >&2
         return 1
