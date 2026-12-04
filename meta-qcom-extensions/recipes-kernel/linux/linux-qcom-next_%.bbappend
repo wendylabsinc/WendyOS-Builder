@@ -55,6 +55,7 @@ SRC_URI:append:iq-8275-evk-wendyos = " file://0010-iwlwifi-mld-configure-tlc-aft
 SRC_URI:append:iq-9075-evk-wendyos = " file://0010-iwlwifi-mld-configure-tlc-after-nan-station-attach.patch file://0011-iwlwifi-mld-remove-nan-keys-before-stations.patch"
 SRC_URI:append:iq-9075-evk-wendyos = " file://0012-iwlwifi-mld-set-nan-peer-schedule-before-tlc.patch file://0013-wifi-preserve-nan-peer-rates-on-slot-updates.patch"
 SRC_URI:append:iq-9075-evk-wendyos = " file://0014-iwlwifi-mld-order-NAN-TLC-by-width.patch"
+SRC_URI:append:iq-9075-evk-wendyos = " file://0015-iwlwifi-mld-size-NAN-aggregates-for-scheduled-PHYs.patch"
 
 # IQ8's M.2 Bluetooth USB path needs the internal hub selected and enabled;
 # the external USB1 host connector also needs its Type-C controller and VBUS.
