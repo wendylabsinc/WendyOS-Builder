@@ -1,0 +1,177 @@
+Subject: [PATCH] NAN: advertise the configured discovery window intervals
+
+The driver may join the cluster on 2.4 GHz alone. Advertise the wake
+intervals the driver accepted at start or reconfiguration, including zero
+for disabled 5 GHz discovery. Preserve schedule map IDs and supported
+data bands.
+
+Upstream-Status: Pending
+---
+--- a/src/nan/nan.c
++++ b/src/nan/nan.c
+@@ -11,6 +11,7 @@
+ #include "utils/eloop.h"
+ #include "utils/bitfield.h"
+ #include "common/ieee802_11_common.h"
++#include "drivers/driver.h"
+ #include "pasn/pasn_common.h"
+ #include "nan.h"
+ #include "nan_i.h"
+@@ -366,6 +367,22 @@
+ }
+ 
+ 
++static void nan_set_committed_dw(struct nan_data *nan,
++				 const struct nan_cluster_config *config)
++{
++	u16 cdw = nan->cfg->dev_capa.cdw_info;
++
++	cdw &= ~(NAN_CDW_INFO_2G_MASK | NAN_CDW_INFO_5G_MASK);
++	cdw |= (config->low_band_cfg.awake_dw_interval << NAN_CDW_INFO_2G_POS) &
++		NAN_CDW_INFO_2G_MASK;
++	if (config->dual_band)
++		cdw |= (config->high_band_cfg.awake_dw_interval <<
++			NAN_CDW_INFO_5G_POS) & NAN_CDW_INFO_5G_MASK;
++
++	nan->cfg->dev_capa.cdw_info = cdw;
++}
++
++
+ int nan_start(struct nan_data *nan, const struct nan_cluster_config *config)
+ {
+ 	int ret;
+@@ -382,6 +399,7 @@
+ 		wpa_printf(MSG_DEBUG, "NAN: Failed to start - ret=%d", ret);
+ 		return ret;
+ 	}
++	nan_set_committed_dw(nan, config);
+ 	nan->nan_started = 1;
+ 
+ 	if (nan_gen_igtk(nan) < 0 || nan_gen_bigtk(nan) < 0) {
+@@ -409,6 +427,8 @@
+ 	if (ret)
+ 		wpa_printf(MSG_DEBUG, "NAN: Failed to update config. ret=%d",
+ 			   ret);
++	else
++		nan_set_committed_dw(nan, config);
+ 
+ 	return ret;
+ }
+--- a/wpa_supplicant/nan_supplicant.c
++++ b/wpa_supplicant/nan_supplicant.c
+@@ -1396,10 +1396,6 @@
+ 		wpa_printf(MSG_DEBUG, "NAN: security capabilities=0x%02x",
+ 			   nan.security_capab);
+ 	}
+-
+-	nan.dev_capa.cdw_info =
+-		((1 << NAN_CDW_INFO_2G_POS) & NAN_CDW_INFO_2G_MASK) |
+-		((1 << NAN_CDW_INFO_5G_POS) & NAN_CDW_INFO_5G_MASK);
+ 
+ 	/*
+ 	 * Wi-Fi Aware spec v4.0, Table 80 defines the 2.4 GHz and 5 GHz CDW
+--- a/src/nan/nan_module_tests.c
++++ b/src/nan/nan_module_tests.c
+@@ -279,6 +279,12 @@
+ 
+ 	wpa_printf(MSG_INFO, "%s: Running actions done", __func__);
+ 	return 0;
++}
++
++
++static int nan_test_update_cb(void *ctx, const struct nan_cluster_config *config)
++{
++	return config->master_pref ? 0 : -1;
+ }
+ 
+ 
+@@ -923,6 +929,7 @@
+ 	nan.cb_ctx = dev;
+ 
+ 	nan.start = nan_test_start_cb;
++	nan.update_config = nan_test_update_cb;
+ 	nan.stop = nan_test_stop_cb;
+ 	nan.ndp_action_notif = nan_test_ndp_action_notfi_cb;
+ 	nan.ndp_connected = nan_test_ndp_connected_cb;
+@@ -932,8 +939,6 @@
+ 	nan.is_valid_publish_id = nan_test_is_valid_publish_id_cb;
+ 	nan.set_peer_schedule = nan_test_set_peer_schedule_cb;
+ 
+-	/* Awake on every DW on 2 GHz and 5 GHz */
+-	nan.dev_capa.cdw_info = 0x9;
+ 	nan.dev_capa.supported_bands = NAN_DEV_CAPA_SBAND_2G |
+ 		NAN_DEV_CAPA_SBAND_5G |
+ 		NAN_DEV_CAPA_SBAND_6G;
+@@ -1031,6 +1036,8 @@
+ 	struct nan_cluster_config cconf = {
+ 		.master_pref = 2,
+ 		.dual_band = 1,
++		.low_band_cfg.awake_dw_interval = 1,
++		.high_band_cfg.awake_dw_interval = 1,
+ 	};
+ 	/*
+ 	 * Device attributes containing:
+@@ -1590,8 +1597,63 @@
+ }
+ 
+ 
++static bool nan_test_advertises_dw(struct nan_data *nan, u16 expected)
++{
++	struct wpabuf *attr = wpabuf_alloc(32);
++	bool matches;
++
++	if (!attr)
++		return false;
++	nan_add_dev_capa_attr(nan, attr);
++	/* Attribute header, map ID, then little-endian Committed DW Info. */
++	matches = wpabuf_len(attr) >= 6 &&
++		WPA_GET_LE16(wpabuf_head_u8(attr) + 4) == expected;
++	wpabuf_free(attr);
++	return matches;
++}
++
++
++static int nan_test_committed_dw(void)
++{
++	struct nan_test_global global;
++	const struct nan_test_dev_conf device = {};
++	struct nan_cluster_config config = {
++		.master_pref = 2,
++		.low_band_cfg.awake_dw_interval = 2,
++		.high_band_cfg.awake_dw_interval = 3,
++	};
++	struct nan_device *dev;
++	int ret = -1;
++
++	nan_test_global_init(&global);
++	dev = nan_test_start_dev(&global, "DW", g_pub_nmi, g_pub_ndi,
++				 &config, &device);
++	if (!dev || !nan_test_advertises_dw(dev->nan, 2))
++		goto out;
++	nan_set_cdw_overwrite(dev->nan, 1, 1);
++	config.dual_band = 1;
++	if (nan_update_config(dev->nan, &config) ||
++	    !nan_test_advertises_dw(dev->nan, 0x45a))
++		goto out;
++	config.dual_band = 0;
++	config.master_pref = 0;
++	if (nan_update_config(dev->nan, &config) == 0 ||
++	    !nan_test_advertises_dw(dev->nan, 0x45a))
++		goto out;
++	config.master_pref = 2;
++	if (!nan_update_config(dev->nan, &config) &&
++	    nan_test_advertises_dw(dev->nan, 0x442))
++		ret = 0;
++out:
++	nan_test_global_deinit(&global);
++	return ret;
++}
++
++
+ int nan_module_tests(void)
+ {
++	if (nan_test_committed_dw())
++		return -1;
+ 	if (nan_ndl_test_ndc_attrs())
+ 		return -1;
+ 	if (nan_test_crypto())

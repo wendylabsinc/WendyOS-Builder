@@ -15,6 +15,7 @@ SRC_URI += " \
     file://0008-NAN-refresh-idle-peer-availability-after-restart.patch \
     file://0009-NAN-retry-unacknowledged-open-Request.patch \
     file://0010-NAN-accept-wrapped-unaligned-schedule-sequences.patch \
+    file://0011-NAN-advertise-configured-discovery-windows.patch \
     file://wendyos-nan \
     file://wendyos-nan-control.conf \
     "
