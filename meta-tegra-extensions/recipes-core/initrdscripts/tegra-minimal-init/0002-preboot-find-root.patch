@@ -1,0 +1,119 @@
+From: Benjamin Kelenyi <benjamin@wendy.sh>
+Subject: [PATCH] platform-preboot: take the root from the disk UEFI booted
+
+meta-tegra takes every partition named APP<slot> that blkid lists under
+the build-time boot drive. With no boot drive set, as on the WendyOS Orin
+boards, that is such a partition on any disk. After 5 seconds without
+one, it falls back to root= or to the build-time partition, which can be
+slot A's APP while the firmware runs slot B. This asks the WendyOS helper
+wendyos-find-root for the slot's partition on the disk UEFI booted, waits
+up to two minutes, and never takes the build-time partition.
+
+Upstream-Status: Inappropriate [needs the WendyOS helper wendyos-find-root]
+Signed-off-by: Benjamin Kelenyi <benjamin@wendy.sh>
+Signed-off-by: Adrian Bularca <adrian.bularca@gmail.com>
+---
+--- a/platform-preboot.sh
++++ b/platform-preboot.sh
+@@ -1,3 +1,8 @@
++# shellcheck disable=SC2005,SC2006,SC2013,SC2034,SC2046 # meta-tegra's lines, left unchanged
++# Sourced by /init, which is PID 1: an exit or a failed expansion here panics the kernel.
++# The root comes from the disk UEFI booted, so firmware on slot B never gets slot A's APP.
++findroot=@@FINDROOT@@
++devdir=/dev
+ slotsfx=""
+ mayberoot=""
+ foundslotsfx="no"
+@@ -19,40 +24,60 @@
+         slotnum=$(echo "$bcdata" | cut -d' ' -f2)
+         [ "$slotnum" != "1" ] || slotsfx="_b"
+     fi
++fi
++# L4T names slot A's partition plain APP.
++[ "$slotsfx" != "_a" ] || slotsfx=""
++
++# Give up after two minutes: /init then reboots an A/B unit or opens a rescue shell,
++# unless root= with rootwait names a device for it to wait for.
++pass=0
++while [ "$pass" -lt 240 ]; do
++    fallbacks=none
++    if [ -n "$bootdrive" ]; then
++        # A disk BootCurrent names gets 5 s to appear before the build-time disk is trusted.
++        fallbacks=undecided
++        [ "$pass" -lt 10 ] || fallbacks=bootdrive
++    elif [ "$pass" -ge 120 ]; then
++        # A boot disk unseen after a minute gives way to the one WendyOS disk of its media; for an
++        # NVMe only one behind the same controller, so a wrongly decoded controller waits.
++        fallbacks=late
++    elif [ "$pass" -ge 30 ]; then
++        # Let a second disk enumerate before trusting the only WendyOS disk seen.
++        fallbacks=any
++    fi
++    answer=$("$findroot" "$slotsfx" "$bootdrive" "$fallbacks" 2>/dev/null)
++    src=${answer##* }
++    name=${answer#"root $devdir/"}
++    name=${name%" $src"}
++    case "$src" in bootcurrent | bootdrive | single-disk) ;; *) name="" ;; esac
++    case "$name" in */* | *" "*) name="" ;; esac
++    if [ -n "$name" ] && [ "$answer" = "root $devdir/$name $src" ] && [ -b "$devdir/$name" ]; then
++        rootdev="$devdir/$name"
++        echo "[OK: $rootdev ($src)]"
++        break
++    fi
++    case "$answer" in
++        "wait "*) why=${answer#wait } ;;
++        *) why="no answer from $findroot" ;;
++    esac
+ 
+-    message="Waiting for APP$slotsfx partition..."
+-    for count in $(seq 1 10); do
+-        blkid --probe 2>/dev/null
+-        rootdev=`blkid -t PARTLABEL=APP$slotsfx | grep "^$bootdrive" | cut -d: -f1`
+-        if [ -n "$rootdev" ]; then
+-            echo "[OK: $rootdev]"
++    if [ "$pass" -ge 10 ] && [ -n "$mayberoot" ]; then
++        case "$mayberoot" in
++            UUID=* | PARTUUID=* | PARTLABEL=* | LABEL=*)
++                rootarg=$(blkid -t "$mayberoot" -l 2>/dev/null | awk -F: '{ print $1 }') ;;
++            *) rootarg="$mayberoot" ;;
++        esac
++        if [ -b "$rootarg" ]; then
++            rootdev="$rootarg"
++            echo "[OK: $rootdev (root=)]"
+             break
+         fi
+-        echo -n "$message"
+-        message="."
+-        sleep 0.5
+-    done
+-fi
++    fi
+ 
+-if [ -z "$rootdev" ]; then
+-    echo "[FAIL]"
+-    if [ -n "$mayberoot" ]; then
+-        if [ "`echo $mayberoot | cut -c1-5`" = "UUID=" ]; then
+-            rootuuid=`echo $mayberoot | cut -c6-`
+-            rootdev="`blkid -t UUID=$rootuuid -l | awk -F: '{ print $1 }'`"
+-        elif [ "`echo $mayberoot | cut -c1-9`" = "PARTUUID=" ]; then
+-            rootpartuuid=`echo $mayberoot | cut -c10-`
+-            rootdev="`blkid -t PARTUUID=$rootpartuuid -l | awk -F: '{ print $1 }'`"
+-        elif [ "`echo $mayberoot | cut -c1-10`" = "PARTLABEL=" ]; then
+-            rootpartlabel=`echo $mayberoot | cut -c11-`
+-            rootdev="`blkid -t PARTLABEL=$rootpartlabel -l | awk -F: '{ print $1 }'`"
+-        elif [ "`echo $mayberoot | cut -c1-6`" = "LABEL=" ]; then
+-            rootlabel=`echo $mayberoot | cut -c7-`
+-            rootdev="`blkid -t LABEL=$rootlabel -l | awk -F: '{ print $1 }'`"
+-        else
+-            rootdev="$mayberoot"
+-        fi
+-    else
+-        rootdev="/dev/@@TNSPEC_BOOTDEV@@"
++    if [ $((pass % 10)) -eq 0 ]; then
++        echo "Waiting for APP$slotsfx: $why"
+     fi
+-fi
++    sleep 0.5
++    pass=$((pass + 1))
++done
++[ -n "$rootdev" ] || echo "[FAIL: no APP$slotsfx: $why]"

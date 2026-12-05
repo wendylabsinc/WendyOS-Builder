@@ -1,6 +1,6 @@
 """Run the shipped Orin initramfs root lookup under busybox against fake efivars and sysfs."""
 
-import hashlib
+import atexit
 import os
 from pathlib import Path
 import re
@@ -15,13 +15,44 @@ ROOT = Path(__file__).resolve().parents[1]
 RECIPE_DIR = ROOT / "meta-tegra-extensions/recipes-core/initrdscripts"
 FILES = RECIPE_DIR / "tegra-minimal-init"
 HELPER = FILES / "wendyos-find-root.sh"
-PREBOOT = FILES / "wendyos-platform-preboot.sh"
-INIT = FILES / "wendyos-init-boot.sh"
 BBAPPEND = RECIPE_DIR / "tegra-minimal-init_%.bbappend"
+# The recipe's own list: a patch dropped there is missing from the scripts under test too.
+PATCHES = [FILES / name for name in re.findall(r"file://(\S+\.patch)", BBAPPEND.read_text())]
+UPSTREAM_FILES = "recipes-core/initrdscripts/tegra-minimal-init"
 
-# meta-tegra's init-boot.sh and platform-preboot.sh that the WendyOS copies are merged from.
-UPSTREAM_INIT_SHA256 = "7a719a98f45bd0d526df2e2f07e884a5af51050fb7aa965dc3b6a1975cee09a8"
-UPSTREAM_PREBOOT_SHA256 = "4423a2f418d8f9d529b2650a85bf59e8edb2a8aed564e2bd1c908417b49e1875"
+
+def patch_upstream():
+    """meta-tegra's scripts at the pinned commit with the WendyOS patches applied without fuzz."""
+    env = ROOT / "scripts/upstream-repos.env"
+    tree, srcrev = subprocess.run(
+        ["bash", "-c", '. "$1" && echo "$WENDYOS_LAYER_TREE $SRCREV_TEGRA"', "-", str(env)],
+        capture_output=True, text=True, check=True).stdout.split()
+    checkout = Path(os.environ.get("WENDY_META_TEGRA")
+                    or ROOT.parent / "repos" / tree / "meta-tegra")
+    head = subprocess.run(["git", "-C", str(checkout), "rev-parse", "HEAD"], capture_output=True,
+                          text=True, check=False)
+    if head.stdout.strip() != srcrev:
+        raise RuntimeError(f"meta-tegra at {checkout} is at {head.stdout.strip() or head.stderr.strip()}"
+                           f", not at SRCREV_TEGRA {srcrev} from {env.name}: check out the pin"
+                           " there, or set WENDY_META_TEGRA to a checkout of it")
+    built = Path(tempfile.mkdtemp())
+    atexit.register(shutil.rmtree, built, True)
+    for name in ("init-boot.sh", "platform-preboot.sh"):
+        shutil.copy(checkout / UPSTREAM_FILES / name, built)
+    for patch in PATCHES:
+        result = subprocess.run(["patch", "-p1", "--fuzz=0", "-d", str(built), "-i", str(patch)],
+                                capture_output=True, text=True, check=False)
+        if result.returncode:
+            raise RuntimeError(f"{patch.name} does not apply to meta-tegra's scripts without fuzz:\n"
+                               + result.stdout + result.stderr)
+    return checkout, built
+
+
+META_TEGRA, PATCHED = patch_upstream()
+UPSTREAM_RECIPE = META_TEGRA / "recipes-core/initrdscripts/tegra-minimal-init_1.0.bb"
+PREBOOT = PATCHED / "platform-preboot.sh"
+INIT = PATCHED / "init-boot.sh"
+SHELLCHECK = shutil.which("shellcheck")
 
 GLOBAL = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
 NVIDIA = "781e084c-a330-417c-b678-38e696380cb9"
@@ -989,35 +1020,29 @@ class BbappendTests(unittest.TestCase):
                 self.assertRegex(name, r":tegra234(:|$)", line)
         self.assertNotIn("tegra264", self.text)
 
-    def test_drift_guard_pins_the_upstream_scripts(self):
-        self.assertIn(UPSTREAM_INIT_SHA256, self.text)
-        self.assertIn(UPSTREAM_PREBOOT_SHA256, self.text)
-
-    def run_install(self, upstream_unchanged=True, preboot=None, bootdrive="/dev/nvme0n1"):
+    def run_install(self, preboot=None, init=None, bootdrive="/dev/nvme0n1"):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         image, unpack = Path(tmp.name) / "image", Path(tmp.name) / "unpack"
-        (image / "etc").mkdir(parents=True)
+        image.mkdir()
         unpack.mkdir()
-        for name in ("init-boot.sh", "platform-preboot.sh"):
-            (unpack / name).write_text("upstream\n")
+        # do_patch has already patched meta-tegra's scripts in UNPACKDIR.
         for source in (HELPER, INIT, PREBOOT):
             shutil.copy(source, unpack / source.name)
         if preboot is not None:
             (unpack / PREBOOT.name).write_text(preboot)
-        body = re.search(r"^do_install:append:tegra234\(\) \{\n(.*?)^\}", self.text,
-                         re.S | re.M).group(1)
+        if init is not None:
+            (unpack / INIT.name).write_text(init)
+        bodies = [re.search(rf"^{task}\(\) \{{\n(.*?)^\}}", text, re.S | re.M).group(1)
+                  for task, text in (("do_install", UPSTREAM_RECIPE.read_text()),
+                                     ("do_install:append:tegra234", self.text))]
         values = {"D": image, "UNPACKDIR": unpack, "sysconfdir": "/etc",
                   "base_sbindir": "/usr/sbin", "TNSPEC_BOOTDEV": "nvme0n1p1",
                   "TEGRA_MINIMAL_INIT_BOOTDRIVE": bootdrive}
-        script = re.sub(r"\$\{(\w+)\}", lambda m: str(values[m.group(1)]), body)
-        if upstream_unchanged:
-            # The stand-ins for meta-tegra's scripts take the place of their pinned checksums.
-            digest = hashlib.sha256(b"upstream\n").hexdigest()
-            script = script.replace(UPSTREAM_INIT_SHA256, digest)
-            script = script.replace(UPSTREAM_PREBOOT_SHA256, digest)
-        # bitbake runs shell tasks with -e and provides bbfatal.
-        result = subprocess.run(["sh", "-ec", 'bbfatal() { echo "$*" >&2; exit 1; }\n' + script],
+        script = re.sub(r"\$\{(\w+)\}", lambda m: str(values[m.group(1)]), "".join(bodies))
+        # bitbake runs shell tasks with -e and provides bbfatal; mknod needs root, so it is a no-op.
+        result = subprocess.run(["sh", "-ec", 'bbfatal() { echo "$*" >&2; exit 1; }\n'
+                                 'mknod() { :; }\n' + script],
                                 text=True, capture_output=True, check=False)
         return result, image
 
@@ -1037,10 +1062,26 @@ class BbappendTests(unittest.TestCase):
         self.assertEqual(modes, {"init": 0o755, "etc/platform-preboot": 0o644,
                                  "usr/sbin/wendyos-find-root": 0o755})
 
-    def test_changed_upstream_scripts_fail_the_build(self):
-        result, _ = self.run_install(upstream_unchanged=False)
+    def test_unpatched(self):
+        # meta-tegra's own script in place of the patched one, as when the recipe drops a patch.
+        upstream = META_TEGRA / UPSTREAM_FILES
+        result, _ = self.run_install(init=(upstream / INIT.name).read_text())
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("upstream init-boot.sh changed", result.stderr)
+        self.assertIn("0001-init-reboot.patch is not applied", result.stderr)
+        result, _ = self.run_install(preboot=(upstream / PREBOOT.name).read_text())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("0002-preboot-find-root.patch is not applied", result.stderr)
+
+    def test_upstream_lines(self):
+        # The lines of meta-tegra's /init that the patches rely on and do not change.
+        for line, message in (("mount -t efivarfs", "no longer mounts efivarfs"),
+                              (". /etc/platform-preboot", "no longer runs /etc/platform-preboot")):
+            with self.subTest(line=line):
+                kept = [text for text in INIT.read_text().splitlines(True) if line not in text]
+                self.assertEqual(len(kept), len(INIT.read_text().splitlines()) - 1)
+                result, _ = self.run_install(init="".join(kept))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
 
     def test_bootdrive_must_be_empty_or_a_disk_node(self):
         for bootdrive in ("", "/dev/mmcblk0", "/dev/nvme0n1", "/dev/sda"):
@@ -1060,6 +1101,16 @@ class BbappendTests(unittest.TestCase):
         result, _ = self.run_install(preboot=PREBOOT.read_text() + "x=@@UNKNOWN@@\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("@@ token", result.stderr)
+
+
+# CI must run this, never skip it.
+@unittest.skipIf(not SHELLCHECK and not os.environ.get("CI"), "needs shellcheck")
+class PatchTests(unittest.TestCase):
+    def test_shellcheck(self):
+        self.assertTrue(SHELLCHECK, "needs shellcheck")
+        result = subprocess.run([SHELLCHECK, "-s", "sh", str(INIT), str(PREBOOT)],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

@@ -36,6 +36,7 @@ on:
       - 'conf/machine/include/jetson-*.inc'
       - 'meta-tegra-extensions/recipes-core/initrdscripts/tegra-minimal-init_%.bbappend'
       - 'meta-tegra-extensions/recipes-core/initrdscripts/tegra-minimal-init/**'
+      - 'scripts/upstream-repos.env'
       - 'scripts/check_game_controller_support*'
       - 'meta-qcom-extensions/recipes-kernel/linux/**'
       - 'meta-arduino-extensions/recipes-kernel/linux/**'
@@ -187,6 +188,7 @@ on:
       - 'conf/machine/include/jetson-*.inc'
       - 'meta-tegra-extensions/recipes-core/initrdscripts/tegra-minimal-init_%.bbappend'
       - 'meta-tegra-extensions/recipes-core/initrdscripts/tegra-minimal-init/**'
+      - 'scripts/upstream-repos.env'
       - 'scripts/check_game_controller_support*'
       - 'meta-qcom-extensions/recipes-kernel/linux/**'
       - 'meta-arduino-extensions/recipes-kernel/linux/**'
@@ -510,8 +512,17 @@ jobs:
       - name: Check the U-Boot A/B boot scripts
         run: python3 -m unittest scripts/boot_ab_script_test.py -v
 
+      - name: Fetch pinned meta-tegra
+        run: |
+          . scripts/upstream-repos.env
+          git init -q "$RUNNER_TEMP/meta-tegra"
+          git -C "$RUNNER_TEMP/meta-tegra" fetch -q --depth 1 "$URL_TEGRA" "$SRCREV_TEGRA"
+          git -C "$RUNNER_TEMP/meta-tegra" checkout -q FETCH_HEAD
+
       # The initramfs root lookup runs as PID 1: a mistake there is a unit that never boots.
       - name: Check Jetson initramfs root-disk lookup
+        env:
+          WENDY_META_TEGRA: ${{ runner.temp }}/meta-tegra
         run: |
           sudo apt-get update
           sudo apt-get install -y busybox
