@@ -1,0 +1,64 @@
+From: Benjamin Kelenyi <benjamin@wendy.sh>
+Subject: [PATCH] init-boot: reboot an A/B device whose root cannot be mounted
+
+After five failed mounts of the root filesystem, /init opens a shell and
+the device stays there. When the firmware variable RootfsRedundancyLevel
+reads 1 (A/B root slots are on), /init now reboots instead, so the
+firmware can retry the slot or switch to the other one. A root without
+/sbin/init counts as a failed mount, and rootwait no longer waits forever
+for a root that is not a device path.
+
+Upstream-Status: Pending
+Signed-off-by: Benjamin Kelenyi <benjamin@wendy.sh>
+Signed-off-by: Adrian Bularca <adrian.bularca@gmail.com>
+---
+--- a/init-boot.sh
++++ b/init-boot.sh
+@@ -1,4 +1,5 @@
+ #!/bin/sh
++# shellcheck disable=SC1091,SC2003,SC2006,SC2013,SC2086,SC2162,SC2166 # meta-tegra's lines, left unchanged
+ PATH=/sbin:/bin:/usr/sbin:/usr/bin
+ mount -t proc proc -o nosuid,nodev,noexec /proc
+ mount -t devtmpfs none -o nosuid /dev
+@@ -30,7 +31,9 @@
+     done
+ fi
+ 
+-if [ -n "$wait" -a ! -b "${rootdev}" ]; then
++# Only a device path can still appear: an empty root or a root=LABEL= token would wait forever
++# and skip the failure handling below.
++if [ -n "$wait" -a "${rootdev#/}" != "${rootdev}" -a ! -b "${rootdev}" ]; then
+     echo "Waiting for ${rootdev}..."
+     while true; do
+         test -b "${rootdev}" && break
+@@ -43,12 +46,28 @@
+ count=0
+ while [ $count -lt 5 ]; do
+     if mount -t "${fstype}" -o "${opt}" "${rootdev}" /mnt; then
+-        break
++        # -L too: an absolute /sbin/init symlink only resolves after switch_root.
++        if [ -e /mnt/sbin/init ] || [ -L /mnt/sbin/init ]; then
++            break
++        fi
++        echo "No /sbin/init on ${rootdev}"
++        umount /mnt
+     fi
+     sleep 1.0
+     count=`expr $count + 1`
+ done
+-[ $count -lt 5 ] || exec sh
++if [ $count -ge 5 ]; then
++    # With A/B, an unconfirmed reboot counts against this slot until the firmware switches slots.
++    rlevel=$(hexdump -n 8 -e '2/4 " %u"' /sys/firmware/efi/efivars/RootfsRedundancyLevel-781e084c-a330-417c-b678-38e696380cb9 2>/dev/null)
++    case "$rlevel" in
++        " "*" 1")
++            echo "Cannot mount the root filesystem; rebooting so the firmware retries or switches slots"
++            sleep 5
++            reboot -f
++            ;;
++    esac
++    exec sh
++fi
+ 
+ [ ! -f /etc/platform-pre-switchroot ] || . /etc/platform-pre-switchroot
+ 
