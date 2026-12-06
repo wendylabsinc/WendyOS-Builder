@@ -1,13 +1,13 @@
-# Orin: mount the root from the disk UEFI booted (BootCurrent), not only from the
+# Every Jetson: mount the root from the disk UEFI booted (BootCurrent), not only from the
 # build-time TNSPEC_BOOTDEV disk, and never slot A's APP while the firmware runs slot B.
 FILESEXTRAPATHS:prepend := "${THISDIR}/tegra-minimal-init:"
-SRC_URI:append:tegra234 = " \
+SRC_URI:append:tegra = " \
     file://0001-init-reboot.patch \
     file://0002-preboot-find-root.patch \
     file://wendyos-find-root.sh \
     "
 
-do_install:append:tegra234() {
+do_install:append:tegra() {
     # Only a whole disk, as meta-tegra derives it: a partition here silently drops the bootdrive fallback.
     case "${TEGRA_MINIMAL_INIT_BOOTDRIVE}" in
         "" | /dev/mmcblk[0-9] | /dev/mmcblk[0-9][0-9] | /dev/nvme[0-9]n[0-9] | /dev/nvme[0-9]n[0-9][0-9] | /dev/sd[a-z]) ;;

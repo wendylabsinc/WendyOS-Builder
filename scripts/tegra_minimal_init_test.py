@@ -1,4 +1,4 @@
-"""Run the shipped Orin initramfs root lookup under busybox against fake efivars and sysfs."""
+"""Run the shipped Jetson initramfs root lookup under busybox against fake efivars and sysfs."""
 
 import atexit
 import os
@@ -378,6 +378,10 @@ class FindRootTests(InitramfsCase):
         self.boot(THOR_BOOT0001)
         self.disk("nvme0n1", THOR_NVME, WENDYOS_THOR, nsid="1", eui="00 1b 44 8b 42 8b e3 ed")
         self.assert_root("nvme0n1p1", "bootcurrent", slot="")
+        self.assert_root("nvme0n1p2", "bootcurrent", slot="_b")
+        # A Thor has a build-time disk, which also answers when the boot entry cannot be read.
+        self.clear_efivars()
+        self.assert_root("nvme0n1p2", "bootdrive", bootdrive="/dev/nvme0n1", fallbacks="undecided")
 
     def test_nano_sd_card(self):
         self.boot(load_option(VENDOR, memory_mapped(0x3400000), SD_NODE, END))
@@ -1003,8 +1007,8 @@ class BbappendTests(unittest.TestCase):
     def setUp(self):
         self.text = BBAPPEND.read_text()
 
-    def test_changes_apply_to_orin_only(self):
-        # Every statement but the search path carries the Orin override.
+    def test_board_scope(self):
+        # Every statement but the search path carries the override of every Jetson.
         in_function = continued = False
         for line in self.text.splitlines():
             if in_function:
@@ -1017,8 +1021,7 @@ class BbappendTests(unittest.TestCase):
             in_function = line.endswith("{")
             name = re.match(r"(?:python\s+|fakeroot\s+)*([^\s=?:+.(]+(?::[\w-]+)*)", line).group(1)
             if name != "FILESEXTRAPATHS:prepend":
-                self.assertRegex(name, r":tegra234(:|$)", line)
-        self.assertNotIn("tegra264", self.text)
+                self.assertRegex(name, r":tegra(:|$)", line)
 
     def run_install(self, preboot=None, init=None, bootdrive="/dev/nvme0n1"):
         tmp = tempfile.TemporaryDirectory()
@@ -1035,7 +1038,7 @@ class BbappendTests(unittest.TestCase):
             (unpack / INIT.name).write_text(init)
         bodies = [re.search(rf"^{task}\(\) \{{\n(.*?)^\}}", text, re.S | re.M).group(1)
                   for task, text in (("do_install", UPSTREAM_RECIPE.read_text()),
-                                     ("do_install:append:tegra234", self.text))]
+                                     ("do_install:append:tegra", self.text))]
         values = {"D": image, "UNPACKDIR": unpack, "sysconfdir": "/etc",
                   "base_sbindir": "/usr/sbin", "TNSPEC_BOOTDEV": "nvme0n1p1",
                   "TEGRA_MINIMAL_INIT_BOOTDRIVE": bootdrive}
