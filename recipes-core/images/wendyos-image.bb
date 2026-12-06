@@ -2,7 +2,7 @@
 DESCRIPTION = "WendyOS Image"
 LICENSE = "MIT"
 
-inherit core-image mesh-kernel-check
+inherit core-image mesh-kernel-check kernel-artifact-names
 inherit mesh-local-policy-check
 
 DISTRO_FEATURES:append = " systemd"
@@ -432,6 +432,44 @@ check_data_ordering() {
 }
 
 ROOTFS_POSTPROCESS_COMMAND += "check_data_ordering"
+
+# When the initramfs is built into the kernel, oe-core installs no kernel file
+# in /boot. The kernel package still makes the link /boot/<kernel type>, so the
+# link points to a file that does not exist. Our boot loaders load
+# /boot/<kernel type> from the booted slot, so this step copies the combined
+# kernel to the name the link points to. It runs in the image because the
+# combined kernel only exists after the kernel recipe's install step: it
+# appears in the deploy folder. It applies to every board that builds the
+# initramfs into the kernel. The condition sits in the two lines below it, so
+# the image step and its task order stay the same on all other boards.
+install_bundled_kernel() {
+    link="${IMAGE_ROOTFS}/boot/${KERNEL_IMAGETYPE}"
+    kernel="${DEPLOY_DIR_IMAGE}/${KERNEL_IMAGETYPE}-${INITRAMFS_LINK_NAME}${KERNEL_IMAGE_BIN_EXT}"
+
+    if [ ! -L "$link" ]; then
+        bbfatal "install_bundled_kernel: $link is missing or is not a symbolic link." \
+                "The kernel package should have made it a link to the versioned kernel file."
+    fi
+    if [ -e "$link" ]; then
+        bbfatal "install_bundled_kernel: $link points to something that already exists, so a kernel was installed already." \
+                "This step expects a link to a missing file, which is what oe-core leaves when the initramfs is built into the kernel."
+    fi
+    if [ ! -f "$kernel" ]; then
+        bbfatal "install_bundled_kernel: the combined kernel $kernel does not exist." \
+                "The kernel recipe's deploy step should have written it."
+    fi
+    target=$(readlink "$link")
+    case "$target" in
+        */*)
+            bbfatal "install_bundled_kernel: $link points to '$target'." \
+                    "It should point to a plain file name inside /boot."
+            ;;
+    esac
+    install -m 0644 "$kernel" "${IMAGE_ROOTFS}/boot/$target"
+}
+
+ROOTFS_POSTPROCESS_COMMAND += "${@oe.utils.ifelse(d.getVar('INITRAMFS_IMAGE') and d.getVar('INITRAMFS_IMAGE_BUNDLE') == '1', 'install_bundled_kernel', '')}"
+do_rootfs[depends] += "${@oe.utils.ifelse(d.getVar('INITRAMFS_IMAGE') and d.getVar('INITRAMFS_IMAGE_BUNDLE') == '1', 'virtual/kernel:do_deploy', '')}"
 
 # Optional runtime package management (rpm/dnf in the rootfs).
 # Disabled by default — image is updated atomically via the A/B OTA.
