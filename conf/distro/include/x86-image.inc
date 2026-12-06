@@ -23,9 +23,10 @@ WENDYOS_ENABLE_PACKAGE_MANAGEMENT:x86-wendyos ?= "0"
 # packagegroup-wendyos-x86 (meta-x86-extensions) carries the NUC network/BT/GPU
 # kernel-module coverage as RRECOMMENDS.
 #
-# kernel-image puts /boot/${KERNEL_IMAGETYPE} (bzImage) INSIDE the rootfs so GRUB
-# can load the kernel from the selected A/B slot's own /boot (grubAB.cfg), keeping
-# each slot self-contained. The ESP carries only GRUB + grubenv
+# kernel-image puts the link /boot/${KERNEL_IMAGETYPE} (bzImage) INSIDE the rootfs,
+# and install_bundled_kernel in wendyos-image.bb adds the kernel file it points
+# to, so GRUB can load the kernel from the selected A/B slot's own /boot
+# (grubAB.cfg), keeping each slot self-contained. The ESP carries only GRUB + grubenv
 # (install-kernel-into-boot-dir=false in the wks), never the kernel.
 # grub-editenv edits the A/B grubenv (EFI/BOOT/grubenv) from Linux — the analog of
 # fw_setenv on RPi. Needed to flip the slot manually in Phase 1, and by the
