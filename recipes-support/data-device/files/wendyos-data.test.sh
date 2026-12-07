@@ -49,9 +49,37 @@
 #   (h) the conversion's erase ends the boot while an earlier attempt's marker
 #       is still there: the marker must not survive, or /data never mounts.
 #
-# Not covered: the LUKS container and everything after it (it needs a TPM; the
-# conversion cases stop at luksFormat), the MBR extended container, and the
-# online resize unit, whose result is stood in for by resize2fs.
+#   (i) the conversion gets as far as the new volume: the identity is written
+#       inside it, and only a sealed copy waits on /config for a rollback.
+#   (j) the identity cannot be sealed, or (k) the sealed copy does not unseal:
+#       the conversion stops before the wipe and /data keeps the identity.
+#   (l) the identity cannot be written into the new volume: the conversion
+#       rolls back and keeps the sealed copy for the restore.
+#   (m) nothing to carry, and an identity an interrupted attempt sealed is on
+#       /config: it goes into the new volume.
+#   (n) a credential on /config does not unseal (a keyless one, which anyone
+#       can make): the conversion stops before the wipe and keeps it.
+#   (o) nothing to carry, and a plaintext archive is on /config: never carried.
+#   (p) a conversion that finishes keeps the sealed copy for (s) to remove.
+#   (q) a sealed identity and a different uuid on /data (made after a
+#       rollback): the sealed one is carried and stays sealed.
+#   (r) a sealed identity and the same uuid on /data: /data, the newer, is
+#       sealed in its place and carried.
+#   (s) unlocking a finished volume removes a sealed copy left on /config.
+#   (t) an identity larger than a credential holds: refused before the wipe.
+#   (v) an attempt died during its wipe (marker and wipe stamp still there)
+#       and /data holds the sealed uuid: the sealed copy is carried.
+#   (v2) an attempt died before its wipe (marker only): /data is intact and
+#       newer, so it is sealed in place of the copy.
+#   (w) a sealed copy with no uuid: /data, which has one, is sealed instead.
+#   (x) a sealed copy holding a path outside the identity, or a symlink: the
+#       conversion stops before the wipe and keeps it.
+#
+# Not covered: the real LUKS container, the TPM enrolment and the TPM seal
+# (they need a TPM; the conversion cases stop at luksFormat or stand a plain
+# partition in for the container, and make_creds stands in for systemd-creds),
+# the MBR extended container, and the online resize unit, whose result is
+# stood in for by resize2fs.
 set -uo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -69,7 +97,7 @@ if [ "${1:-}" != "--inside" ]; then
     exec docker run --rm --privileged \
         -v "${SCRIPT_DIR}/wendyos-data.test.sh:/test/wendyos-data.test.sh:ro" \
         -v "${under_test}:/test/wendyos-data.sh:ro" \
-        alpine:3 sh -c 'apk add -q bash coreutils e2fsprogs e2fsprogs-extra parted util-linux \
+        alpine:3 sh -c 'apk add -q bash coreutils e2fsprogs e2fsprogs-extra parted tar util-linux \
             && exec bash /test/wendyos-data.test.sh --inside'
 fi
 
@@ -173,6 +201,59 @@ printf '#!/bin/sh\nexit 1\n' > "${NO_MKFS}/mkfs.ext4"
 printf '#!/bin/sh\nexit 1\n' > "${NO_WIPEFS}/wipefs"
 chmod +x "${STUBS}/root-disk-part" "${NO_MKFS}/mkfs.ext4" "${NO_WIPEFS}/wipefs"
 
+# A stand-in for systemd-creds: the payload in base64 under a header naming the
+# key and the credential name. Like the real one it seals only with a TPM node,
+# refuses a wrong name, and accepts a keyless ("null") credential unless
+# --refuse-null is given. MODE "no-seal" fails every encrypt, "no-unseal" every
+# decrypt. Every call is logged to ${WORK}/creds-calls.
+make_creds() {
+    cat > "$1/systemd-creds" <<EOF
+#!/bin/sh
+echo "\$*" >> "${WORK}/creds-calls"
+verb=\$1; shift
+key=""; name=""; refuse=0
+while [ \$# -gt 0 ]; do
+    case \$1 in
+        --with-key=*) key=\${1#*=} ;;
+        --name=*) name=\${1#*=} ;;
+        --refuse-null) refuse=1 ;;
+        --*) ;;
+        *) break ;;
+    esac
+    shift
+done
+case \$verb in
+    encrypt)
+        [ "${2:-}" != no-seal ] && [ -e /dev/tpmrm0 ] || exit 1
+        { echo "FAKE-CRED key=\$key name=\$name"; base64 < "\$1"; } > "\$2.tmp" && mv "\$2.tmp" "\$2"
+        ;;
+    decrypt)
+        [ "${2:-}" != no-unseal ] || exit 1
+        head=\$(head -n 1 "\$1" 2>/dev/null) || exit 1
+        case \$head in
+            "FAKE-CRED key=tpm2 name=\$name") ;;
+            "FAKE-CRED key=null name=\$name") [ "\$refuse" = 0 ] || exit 1 ;;
+            *) exit 1 ;;
+        esac
+        tail -n +2 "\$1" | base64 -d > "\$2"
+        ;;
+    *) exit 1 ;;
+esac
+EOF
+    chmod +x "$1/systemd-creds"
+}
+
+# seal_fake KEY TAR — what make_creds would write for TAR, on stdout.
+seal_fake() {
+    echo "FAKE-CRED key=$1 name=wendyos-identity"
+    base64 < "$2"
+}
+
+# unseal_fake CRED — the archive inside a make_creds credential, on stdout.
+unseal_fake() {
+    tail -n +2 "$1" | base64 -d
+}
+
 # The crypt tools the conversion requires. luksFormat fails, which stops the
 # conversion at a known step: after the identity carry, the grow and the wipe.
 CRYPT="${WORK}/crypt"
@@ -185,6 +266,69 @@ EOF
 printf '#!/bin/sh\nexit 0\n' > "${CRYPT}/systemd-cryptenroll"
 printf '#!/bin/sh\nexit 0\n' > "${CRYPT}/systemd-cryptsetup"
 chmod +x "${CRYPT}/cryptsetup" "${CRYPT}/systemd-cryptenroll" "${CRYPT}/systemd-cryptsetup"
+make_creds "${CRYPT}"
+
+# Crypt tools that let the conversion past luksFormat. The "container" is the
+# partition itself: open links /dev/mapper/NAME to it, close removes the link.
+# The enrolment then fails, after copying out the uuid the conversion wrote
+# into the new volume, because the rollback that follows erases the volume.
+CRYPT_OPEN="${WORK}/crypt-open"
+mkdir -p "${CRYPT_OPEN}"
+cat > "${CRYPT_OPEN}/cryptsetup" <<'EOF'
+#!/bin/sh
+case "$1" in
+    open) mkdir -p /dev/mapper && ln -sf "$3" "/dev/mapper/$4" ;;
+    close) rm -f "/dev/mapper/$2" ;;
+esac
+exit 0
+EOF
+cat > "${CRYPT_OPEN}/systemd-cryptenroll" <<EOF
+#!/bin/sh
+[ ! -e /config/data.wipe.started ] || : > "${WORK}/seen-stamp"
+if mount -t ext4 -o ro "\$(cat "${WORK}/data-part")" "${MNT}" 2>/dev/null; then
+    if [ -f "${MNT}/etc/wendyos/device-uuid" ]; then
+        cat "${MNT}/etc/wendyos/device-uuid" > "${WORK}/seen-uuid"
+    fi
+    umount "${MNT}"
+fi
+exit 1
+EOF
+printf '#!/bin/sh\nexit 0\n' > "${CRYPT_OPEN}/systemd-cryptsetup"
+chmod +x "${CRYPT_OPEN}/cryptsetup" "${CRYPT_OPEN}/systemd-cryptenroll" "${CRYPT_OPEN}/systemd-cryptsetup"
+make_creds "${CRYPT_OPEN}"
+
+# The same, with a failing seal or unseal, and with a tar that cannot extract.
+NO_SEAL="${WORK}/no-seal"
+NO_UNSEAL="${WORK}/no-unseal"
+NO_UNTAR="${WORK}/no-untar"
+mkdir -p "${NO_SEAL}" "${NO_UNSEAL}" "${NO_UNTAR}"
+make_creds "${NO_SEAL}" no-seal
+make_creds "${NO_UNSEAL}" no-unseal
+cat > "${NO_UNTAR}/tar" <<EOF
+#!/bin/sh
+case " \$* " in *" -xpf "*) exit 1 ;; esac
+exec $(command -v tar) "\$@"
+EOF
+chmod +x "${NO_UNTAR}/tar"
+
+# Crypt tools with which the conversion finishes: the enrolment succeeds, and
+# the TPM attach links /dev/mapper/NAME to the partition as open does.
+CRYPT_DONE="${WORK}/crypt-done"
+mkdir -p "${CRYPT_DONE}"
+cp "${CRYPT_OPEN}/cryptsetup" "${CRYPT_DONE}/cryptsetup"
+printf '#!/bin/sh\nexit 0\n' > "${CRYPT_DONE}/systemd-cryptenroll"
+cat > "${CRYPT_DONE}/systemd-cryptsetup" <<'EOF'
+#!/bin/sh
+case "$1" in
+    attach) mkdir -p /dev/mapper && ln -sf "$3" "/dev/mapper/$2" ;;
+    detach) rm -f "/dev/mapper/$2" ;;
+esac
+exit 0
+EOF
+printf '#!/bin/sh\nexit 0\n' > "${CRYPT_DONE}/systemctl"
+chmod +x "${CRYPT_DONE}/cryptsetup" "${CRYPT_DONE}/systemd-cryptenroll" \
+    "${CRYPT_DONE}/systemd-cryptsetup" "${CRYPT_DONE}/systemctl"
+make_creds "${CRYPT_DONE}"
 
 # --- the fixture ---------------------------------------------------------------
 # Sizes in MiB. The image is what gets flashed: config, then /data at its stock
@@ -279,8 +423,9 @@ boot() {
 # notes which filesystem it went into.
 seed() {
     mount -t ext4 "${DATA}" "${MNT}" || die "cannot mount /data to write the device identity"
-    mkdir -p "${MNT}/etc/wendyos"
+    mkdir -p "${MNT}/etc/wendyos" "${MNT}/etc/wendy-agent/build-delivery"
     echo "0b9e8a52-old-installation" > "${MNT}/etc/wendyos/device-uuid"
+    echo "an upload session" > "${MNT}/etc/wendy-agent/build-delivery/session"
     umount "${MNT}" || die "cannot unmount /data"
     FS_UUID=$(blkid -p -o value -s UUID "${DATA}")
 }
@@ -404,6 +549,17 @@ arm_encryption() {
     mount -t ext4 "${LOOP}p1" /config || die "cannot mount /config"
     echo "data_encryption=1" > /config/data.conf
     [ -e /dev/tpmrm0 ] || mknod /dev/tpmrm0 c 1 3 || die "cannot make a TPM node"
+}
+
+# plain_on_config WHY — WHY, plus a reason when /config or /run holds the
+# identity in plain form.
+plain_on_config() {
+    local why="$1"
+    if grep -rqs "0b9e8a52-old-installation" /config; then
+        why="${why:+$why, }the identity is readable in plain form on /config"
+    fi
+    [ ! -e /run/wendyos-identity.tar ] || why="${why:+$why, }the plain archive was left in /run"
+    printf '%s' "${why}"
 }
 
 # expect_converted — prints why the conversion did not run up to the failing
@@ -551,8 +707,12 @@ why=$(expect_converted)
 case "${OUT}" in
     *"${ERASE_LINE}"*|*"${REMADE_LINE}"*) why="${why:+$why, }a /data in use was erased" ;;
 esac
-carried=$(tar -xOf /config/backup/configuration.tar etc/wendyos/device-uuid 2>/dev/null)
-[ "${carried}" = "0b9e8a52-old-installation" ] || why="${why:+$why, }the device identity was not carried to /config"
+carried=$(unseal_fake /config/backup/identity.cred 2>/dev/null | tar -xOf - etc/wendyos/device-uuid 2>/dev/null)
+[ "${carried}" = "0b9e8a52-old-installation" ] || why="${why:+$why, }the device identity was not sealed on /config"
+if unseal_fake /config/backup/identity.cred 2>/dev/null | tar -tf - 2>/dev/null | grep -q build-delivery; then
+    why="${why:+$why, }the build-delivery sessions were carried"
+fi
+why=$(plain_on_config "${why}")
 if [ -z "${why}" ]; then
     ok "encryption requested, no reflash: nothing erased, the identity is carried"
 else
@@ -583,6 +743,371 @@ else
     bad "conversion ends at the erase: ${why}"
     show_out
 fi
+
+# --- (i) the identity goes into the new volume --------------------------------
+used_board
+arm_encryption
+rm -f "${WORK}/seen-uuid" "${WORK}/creds-calls" "${WORK}/seen-stamp"
+boot "${CRYPT_OPEN}"
+why=""
+case "${OUT}" in
+    *"sealing a keyslot to the TPM failed"*) ;;
+    *) why="the conversion did not reach the TPM enrolment" ;;
+esac
+[ "$(cat "${WORK}/seen-uuid" 2>/dev/null)" = "0b9e8a52-old-installation" ] \
+    || why="${why:+$why, }the new volume did not hold the identity"
+carried=$(unseal_fake /config/backup/identity.cred 2>/dev/null | tar -xOf - etc/wendyos/device-uuid 2>/dev/null)
+[ "${carried}" = "0b9e8a52-old-installation" ] || why="${why:+$why, }the sealed copy did not survive the rollback"
+grep -q -- "^encrypt --with-key=tpm2 --tpm2-pcrs=7 --name=wendyos-identity .* /config/backup/identity.cred.new\$" \
+    "${WORK}/creds-calls" 2>/dev/null \
+    || why="${why:+$why, }the identity was not sealed with the TPM key and the keyslot's PCRs, under a temp name"
+if grep "^decrypt" "${WORK}/creds-calls" 2>/dev/null | grep -qv -- "--refuse-null"; then
+    why="${why:+$why, }an unseal accepted keyless credentials"
+fi
+[ ! -e /config/data.enroll.pending ] || why="${why:+$why, }the conversion marker was left behind"
+[ -e "${WORK}/seen-stamp" ] || why="${why:+$why, }no wipe stamp while the volume was being made"
+[ ! -e /config/data.wipe.started ] || why="${why:+$why, }the rollback left the wipe stamp behind"
+why=$(plain_on_config "${why}")
+if [ -z "${why}" ]; then
+    ok "conversion reaches the new volume: the identity is written inside it, sealed on /config meanwhile"
+else
+    bad "conversion reaches the new volume: ${why}"
+    show_out
+fi
+
+# --- (j), (k) the identity cannot be sealed, or the seal does not read back ----
+# sealing_fails NAME DIR — the conversion must stop before the wipe.
+sealing_fails() {
+    used_board
+    arm_encryption
+    boot "$2:${CRYPT_OPEN}"
+    why=""
+    [ "${RC}" -eq 1 ] || why="exit ${RC}"
+    case "${OUT}" in
+        *"could not seal the device identity"*"/data stays plain"*) ;;
+        *) why="${why:+$why, }the conversion did not stop at the seal" ;;
+    esac
+    case "${OUT}" in
+        *"zero-filling"*|*"creating the LUKS2 container"*) why="${why:+$why, }/data was wiped anyway" ;;
+    esac
+    identity || why="${why:+$why, }/data lost the identity"
+    [ ! -e /config/backup/identity.cred ] || why="${why:+$why, }a seal that failed was left on /config"
+    [ ! -e /config/data.enroll.pending ] || why="${why:+$why, }the conversion marker was left behind"
+    why=$(plain_on_config "${why}")
+    if [ -z "${why}" ]; then
+        ok "$1: the conversion stops before the wipe"
+    else
+        bad "$1: ${why}"
+        show_out
+    fi
+}
+sealing_fails "the identity cannot be sealed" "${NO_SEAL}"
+sealing_fails "the sealed identity does not unseal" "${NO_UNSEAL}"
+
+# --- (l) the identity cannot be written into the new volume ------------------
+used_board
+arm_encryption
+boot "${NO_UNTAR}:${CRYPT_OPEN}"
+why=""
+[ "${RC}" -eq 1 ] || why="exit ${RC}"
+case "${OUT}" in
+    *"could not write the device identity into the new volume"*"rolled back to a plain /data"*) ;;
+    *) why="${why:+$why, }the conversion did not roll back" ;;
+esac
+carried=$(unseal_fake /config/backup/identity.cred 2>/dev/null | tar -xOf - etc/wendyos/device-uuid 2>/dev/null)
+[ "${carried}" = "0b9e8a52-old-installation" ] || why="${why:+$why, }the sealed copy did not survive the rollback"
+[ ! -e /config/data.enroll.pending ] || why="${why:+$why, }the conversion marker was left behind"
+identity
+[ $? -ne 2 ] || why="${why:+$why, }/data does not mount after the rollback"
+why=$(plain_on_config "${why}")
+if [ -z "${why}" ]; then
+    ok "the identity cannot be written into the new volume: rolled back, sealed copy kept"
+else
+    bad "the identity cannot be written into the new volume: ${why}"
+    show_out
+fi
+
+# --- (m), (n), (o) something is already on /config ---------------------------
+# leftover KIND [UUID] — an identity archive holding UUID (default the seeded
+# one, "-" none) on /config as KIND (tpm2 or null: sealed with that key; plain: a bare
+# tar). The board and /data are the caller's; then one boot.
+leftover() {
+    local kind="$1" uuid="${2:-0b9e8a52-old-installation}"
+    mkdir -p "${WORK}/tree/etc/wendyos" "${WORK}/tree/etc/wendy-agent" /config/backup
+    echo "sealed" > "${WORK}/tree/etc/wendy-agent/provisioning.json"
+    set -- etc/wendy-agent
+    if [ "${uuid}" != - ]; then
+        echo "${uuid}" > "${WORK}/tree/etc/wendyos/device-uuid"
+        set -- "$@" etc/wendyos/device-uuid
+    fi
+    # Named members only, as preserve_identity packs them: no parent dirs.
+    tar -C "${WORK}/tree" -cf "${WORK}/leftover.tar" "$@" ${LEFTOVER_EXTRA:+"${LEFTOVER_EXTRA}"} \
+        || die "cannot make the leftover archive"
+    if [ "${kind}" = plain ]; then
+        cp "${WORK}/leftover.tar" /config/backup/configuration.tar
+    else
+        seal_fake "${kind}" "${WORK}/leftover.tar" > /config/backup/identity.cred
+    fi
+    rm -rf "${WORK}/tree" "${WORK}/seen-uuid"
+    boot "${CRYPT_OPEN}"
+    why=""
+}
+
+# reached_enrolment — why, plus a reason when the conversion stopped earlier.
+reached_enrolment() {
+    case "${OUT}" in
+        *"sealing a keyslot to the TPM failed"*) printf '%s' "${why}" ;;
+        *) printf '%s' "${why:+$why, }the conversion did not reach the TPM enrolment" ;;
+    esac
+}
+
+used_board
+flash gpt empty
+arm_encryption
+leftover tpm2
+why=$(reached_enrolment)
+[ "$(cat "${WORK}/seen-uuid" 2>/dev/null)" = "0b9e8a52-old-installation" ] \
+    || why="${why:+$why, }the sealed identity did not go into the new volume"
+if [ -z "${why}" ]; then
+    ok "nothing to carry, identity sealed by an interrupted attempt: carried into the new volume"
+else
+    bad "nothing to carry, identity sealed by an interrupted attempt: ${why}"
+    show_out
+fi
+
+used_board
+flash gpt empty
+arm_encryption
+leftover null
+[ "${RC}" -eq 1 ] || why="exit ${RC}"
+case "${OUT}" in
+    *"does not unseal with this device's TPM"*"/data stays plain"*) ;;
+    *) why="${why:+$why, }the conversion did not stop at the credential" ;;
+esac
+case "${OUT}" in
+    *"zero-filling"*|*"creating the LUKS2 container"*) why="${why:+$why, }/data was wiped anyway" ;;
+esac
+[ ! -e "${WORK}/seen-uuid" ] || why="${why:+$why, }a keyless credential went into the new volume"
+[ -f /config/backup/identity.cred ] || why="${why:+$why, }the credential was deleted"
+if [ -z "${why}" ]; then
+    ok "credential that does not unseal: the conversion stops before the wipe and keeps it"
+else
+    bad "credential that does not unseal: ${why}"
+    show_out
+fi
+
+used_board
+flash gpt empty
+arm_encryption
+leftover plain
+why=$(reached_enrolment)
+[ ! -e "${WORK}/seen-uuid" ] || why="${why:+$why, }a plaintext archive went into the new volume"
+if [ -z "${why}" ]; then
+    ok "nothing to carry, plaintext archive on /config: not carried"
+else
+    bad "nothing to carry, plaintext archive on /config: ${why}"
+    show_out
+fi
+
+# --- (p) a conversion that finishes -------------------------------------------
+used_board
+arm_encryption
+boot "${CRYPT_DONE}"
+why=""
+[ "${RC}" -eq 0 ] || why="exit ${RC}"
+grep -qx 'result=encrypted' /config/data.status 2>/dev/null \
+    || why="${why:+$why, }data.status does not say encrypted"
+carried=$(unseal_fake /config/backup/identity.cred 2>/dev/null | tar -xOf - etc/wendyos/device-uuid 2>/dev/null)
+[ "${carried}" = "0b9e8a52-old-installation" ] || why="${why:+$why, }the sealed copy went before the volume was unlocked"
+[ ! -e /config/data.enroll.pending ] || why="${why:+$why, }the conversion marker was left behind"
+[ ! -e /config/data.wipe.started ] || why="${why:+$why, }the wipe stamp was left behind"
+identity || why="${why:+$why, }the new volume does not hold the identity"
+why=$(plain_on_config "${why}")
+if [ -z "${why}" ]; then
+    ok "conversion finishes: identity in the volume, sealed copy kept until the unlock"
+else
+    bad "conversion finishes: ${why}"
+    show_out
+fi
+
+# --- (q) a sealed identity and another uuid on /data -------------------------
+# A rollback whose restore failed: /data got a new uuid from the generators.
+used_board
+arm_encryption
+leftover tpm2 "11111111-sealed-identity"
+why=$(reached_enrolment)
+[ "$(cat "${WORK}/seen-uuid" 2>/dev/null)" = "11111111-sealed-identity" ] \
+    || why="${why:+$why, }the new volume did not get the sealed identity"
+carried=$(unseal_fake /config/backup/identity.cred 2>/dev/null | tar -xOf - etc/wendyos/device-uuid 2>/dev/null)
+[ "${carried}" = "11111111-sealed-identity" ] || why="${why:+$why, }the sealed identity was replaced"
+if [ -z "${why}" ]; then
+    ok "sealed identity, another uuid on /data: the sealed one is carried and kept"
+else
+    bad "sealed identity, another uuid on /data: ${why}"
+    show_out
+fi
+
+# --- (r) a sealed identity and the same uuid on /data -------------------------
+used_board
+mount -t ext4 "${DATA}" "${MNT}" || die "cannot mount /data"
+mkdir -p "${MNT}/etc/NetworkManager/system-connections"
+echo "[connection]" > "${MNT}/etc/NetworkManager/system-connections/newer.nmconnection"
+umount "${MNT}" || die "cannot unmount /data"
+arm_encryption
+leftover tpm2
+why=$(reached_enrolment)
+[ "$(cat "${WORK}/seen-uuid" 2>/dev/null)" = "0b9e8a52-old-installation" ] \
+    || why="${why:+$why, }the new volume did not get the identity"
+unseal_fake /config/backup/identity.cred 2>/dev/null | tar -tf - 2>/dev/null | grep -q newer.nmconnection \
+    || why="${why:+$why, }the newer /data was not sealed in place of the old copy"
+if [ -z "${why}" ]; then
+    ok "sealed identity, same uuid on /data: /data is sealed in its place"
+else
+    bad "sealed identity, same uuid on /data: ${why}"
+    show_out
+fi
+
+# --- (s) unlocking a finished volume -----------------------------------------
+# A LUKS1 signature stands in for the volume; the attach links the mapper to it.
+used_board
+arm_encryption
+dd if=/dev/zero of="${DATA}" bs=1M count=4 conv=notrunc status=none || die "cannot clear /data"
+printf 'LUKS\272\276\000\001' | dd of="${DATA}" conv=notrunc status=none || die "cannot write a LUKS signature"
+mkdir -p /config/backup
+seal_fake tpm2 /dev/null > /config/backup/identity.cred
+boot "${CRYPT_DONE}"
+why=""
+[ "${RC}" -eq 0 ] || why="exit ${RC}"
+grep -qx 'result=encrypted' /config/data.status 2>/dev/null || why="${why:+$why, }data.status does not say encrypted"
+[ ! -e /config/backup/identity.cred ] || why="${why:+$why, }the sealed copy survived the unlock"
+rm -f /dev/mapper/data
+if [ -z "${why}" ]; then
+    ok "unlocking a finished volume: a sealed copy left on /config is removed"
+else
+    bad "unlocking a finished volume: ${why}"
+    show_out
+fi
+
+# --- (t) an identity larger than a credential holds --------------------------
+used_board
+mount -t ext4 "${DATA}" "${MNT}" || die "cannot mount /data"
+mkdir -p "${MNT}/etc/wendy-agent"
+head -c 1100000 /dev/urandom > "${MNT}/etc/wendy-agent/large"
+umount "${MNT}" || die "cannot unmount /data"
+arm_encryption
+boot "${CRYPT_OPEN}"
+why=""
+[ "${RC}" -eq 1 ] || why="exit ${RC}"
+case "${OUT}" in
+    *"more than the 1048576 a TPM-sealed credential holds"*) ;;
+    *) why="${why:+$why, }the conversion did not name the size" ;;
+esac
+case "${OUT}" in
+    *"zero-filling"*|*"creating the LUKS2 container"*) why="${why:+$why, }/data was wiped anyway" ;;
+esac
+identity || why="${why:+$why, }/data lost the identity"
+why=$(plain_on_config "${why}")
+if [ -z "${why}" ]; then
+    ok "identity larger than a credential holds: refused before the wipe"
+else
+    bad "identity larger than a credential holds: ${why}"
+    show_out
+fi
+
+# --- (v) an attempt died partway, and /data holds the sealed uuid ------------
+used_board
+mount -t ext4 "${DATA}" "${MNT}" || die "cannot mount /data"
+mkdir -p "${MNT}/etc/NetworkManager/system-connections"
+echo "damaged" > "${MNT}/etc/NetworkManager/system-connections/home.nmconnection"
+umount "${MNT}" || die "cannot unmount /data"
+arm_encryption
+echo "left by an interrupted conversion" > /config/data.enroll.pending
+: > /config/data.wipe.started
+leftover tpm2
+why=$(reached_enrolment)
+unseal_fake /config/backup/identity.cred 2>/dev/null | tar -tf - 2>/dev/null | grep -q home.nmconnection \
+    && why="${why:+$why, }what the wipe left of /data was sealed over the copy"
+[ "$(cat "${WORK}/seen-uuid" 2>/dev/null)" = "0b9e8a52-old-installation" ] \
+    || why="${why:+$why, }the new volume did not get the sealed identity"
+if [ -z "${why}" ]; then
+    ok "attempt died during its wipe, same uuid on /data: the sealed copy is carried"
+else
+    bad "attempt died during its wipe, same uuid on /data: ${why}"
+    show_out
+fi
+
+# --- (v2) an attempt died before its wipe --------------------------------------
+used_board
+mount -t ext4 "${DATA}" "${MNT}" || die "cannot mount /data"
+mkdir -p "${MNT}/etc/NetworkManager/system-connections"
+echo "[connection]" > "${MNT}/etc/NetworkManager/system-connections/newer.nmconnection"
+umount "${MNT}" || die "cannot unmount /data"
+arm_encryption
+echo "left by an interrupted conversion" > /config/data.enroll.pending
+leftover tpm2
+why=$(reached_enrolment)
+unseal_fake /config/backup/identity.cred 2>/dev/null | tar -tf - 2>/dev/null | grep -q newer.nmconnection \
+    || why="${why:+$why, }the intact, newer /data was not sealed in place of the copy"
+if [ -z "${why}" ]; then
+    ok "attempt died before its wipe: the intact /data is sealed in place of the copy"
+else
+    bad "attempt died before its wipe: ${why}"
+    show_out
+fi
+
+# --- (w) a sealed copy with no uuid ------------------------------------------
+used_board
+arm_encryption
+leftover tpm2 -
+why=$(reached_enrolment)
+[ "$(cat "${WORK}/seen-uuid" 2>/dev/null)" = "0b9e8a52-old-installation" ] \
+    || why="${why:+$why, }the uuid on /data was not carried"
+carried=$(unseal_fake /config/backup/identity.cred 2>/dev/null | tar -xOf - etc/wendyos/device-uuid 2>/dev/null)
+[ "${carried}" = "0b9e8a52-old-installation" ] || why="${why:+$why, }/data was not sealed in place of the copy"
+if [ -z "${why}" ]; then
+    ok "sealed copy with no uuid: /data is sealed instead"
+else
+    bad "sealed copy with no uuid: ${why}"
+    show_out
+fi
+
+# --- (x) a sealed copy that holds more than the identity ----------------------
+# refused_leftover NAME — the sealed copy built by the caller must stop the
+# conversion before the wipe, stay on /config, and reach no volume.
+refused_leftover() {
+    [ "${RC}" -eq 1 ] || why="exit ${RC}"
+    case "${OUT}" in
+        *"holds more than the device identity"*"/data stays plain"*) ;;
+        *) why="${why:+$why, }the conversion did not refuse the credential" ;;
+    esac
+    case "${OUT}" in
+        *"zero-filling"*|*"creating the LUKS2 container"*) why="${why:+$why, }/data was wiped anyway" ;;
+    esac
+    [ ! -e "${WORK}/seen-uuid" ] || why="${why:+$why, }the credential went into the new volume"
+    [ -f /config/backup/identity.cred ] || why="${why:+$why, }the credential was deleted"
+    if [ -z "${why}" ]; then
+        ok "$1: the conversion stops before the wipe and keeps it"
+    else
+        bad "$1: ${why}"
+        show_out
+    fi
+}
+
+used_board
+flash gpt empty
+arm_encryption
+mkdir -p "${WORK}/tree/extensions"
+echo "a kernel module" > "${WORK}/tree/extensions/evil.raw"
+LEFTOVER_EXTRA=extensions/evil.raw leftover tpm2
+refused_leftover "sealed copy with a path outside the identity"
+
+used_board
+flash gpt empty
+arm_encryption
+mkdir -p "${WORK}/tree/etc/wendy-agent"
+ln -s / "${WORK}/tree/etc/wendy-agent/root"
+LEFTOVER_EXTRA=etc/wendy-agent/root leftover tpm2
+refused_leftover "sealed copy with a symlink"
 
 echo
 echo "passed: ${pass}, failed: ${fail}"
