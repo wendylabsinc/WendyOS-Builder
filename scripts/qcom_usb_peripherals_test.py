@@ -27,6 +27,13 @@ def contract():
 
 
 class QcomUsbPeripheralsTest(unittest.TestCase):
+    def test_gadget_fragment_builds_dwc3_in_without_the_usb_debugger(self):
+        lines = (FRAGMENT.parent / 'usb-gadget.cfg').read_text().splitlines()
+        self.assertIn('CONFIG_USB_DWC3_QCOM=y', lines)
+        # =m would silently drag USB_DWC3_QCOM back to a module; =y ships the debugger.
+        self.assertIn('# CONFIG_USB_QCOM_EUD is not set', lines)
+        self.assertFalse([line for line in lines if line.startswith('CONFIG_USB_QCOM_EUD=')])
+
     def run_gate(self, values, modules=None, missing=False):
         body = re.search(r'^wendyos_check_usb_peripherals\(\) \{\n(.*?)^\}',
                          KERNEL.read_text(), re.M | re.S)
