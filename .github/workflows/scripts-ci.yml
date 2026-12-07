@@ -427,7 +427,7 @@ jobs:
       - name: Test device type recovery and recipe installation
         run: python3 -m unittest scripts/device_type_test.py
 
-      # /config is a plain partition; the restore must not let it write into an encrypted /data.
+      # /config is a plain partition; the restore unpacks only what this TPM unseals, into a plain /data.
       - name: Test what the boot-time restore takes from /config
         run: python3 -m unittest scripts/config_backup_restore_test.py -v
 

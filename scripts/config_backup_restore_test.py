@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Check what the boot-time restore takes from /config into /data.
 
-/config is a plain partition anyone holding the disk can write. The restore
-unpacks an archive from it as root, so on an encrypted /data it may only take
-the archive that volume's own conversion wrote. Runs restore_backup, sourced
-from setup-etc-binds.sh, against fixture directories.
+/config is a plain partition anyone holding the disk can write, and the restore
+unpacks as root. Only an identity sealed to this device's TPM may be unpacked;
+a plaintext archive an older image left is removed, never restored. Runs
+restore_identity and drop_legacy_archive, sourced from setup-etc-binds.sh,
+against fixture directories, with a stand-in for systemd-creds.
 """
 from pathlib import Path
-import hashlib
+import base64
 import io
+import os
 import subprocess
 import tarfile
 import tempfile
@@ -17,6 +19,32 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SETUP = ROOT / 'recipes-core/wendyos-etc-binds/files/setup-etc-binds.sh'
 GNU_TAR = 'GNU tar' in subprocess.run(['tar', '--version'], text=True, capture_output=True).stdout
+NAME = 'wendyos-identity'
+
+# Like the real one: a wrong name is refused, and a keyless ("null") credential
+# is accepted unless --refuse-null is given.
+FAKE_CREDS = r'''#!/bin/sh
+echo "$*" >> "$CALLS"
+[ "$1" = decrypt ] || exit 1
+shift
+name=""; refuse=0
+while [ $# -gt 0 ]; do
+    case $1 in
+        --name=*) name=${1#*=} ;;
+        --refuse-null) refuse=1 ;;
+        --*) ;;
+        *) break ;;
+    esac
+    shift
+done
+head=$(head -n 1 "$1") || exit 1
+case $head in
+    "FAKE-CRED key=tpm2 name=$name") ;;
+    "FAKE-CRED key=null name=$name") [ "$refuse" = 0 ] || exit 1 ;;
+    *) exit 1 ;;
+esac
+tail -n +2 "$1" | base64 -d > "$2"
+'''
 
 
 def archive(members):
@@ -29,71 +57,199 @@ def archive(members):
     return data.getvalue()
 
 
+def sealed(payload, key='tpm2', name=NAME):
+    return f'FAKE-CRED key={key} name={name}\n'.encode() + base64.encodebytes(payload)
+
+
 @unittest.skipUnless(GNU_TAR, 'the restore uses GNU tar options, as the image does')
 class ConfigBackupRestoreTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.data = Path(tmp.name) / 'data'
-        self.tar = Path(tmp.name) / 'config/backup/configuration.tar'
-        self.shredded = Path(tmp.name) / 'shredded'
-        self.data.mkdir()
-        self.tar.parent.mkdir(parents=True)
+        root = Path(tmp.name)
+        self.data = root / 'data'
+        self.cred = root / 'config/backup/identity.cred'
+        self.legacy = root / 'config/backup/configuration.tar'
+        self.run = root / 'run'
+        self.bin = root / 'bin'
+        self.tpm = root / 'tpmrm0'
+        self.calls = root / 'calls'
+        self.shredded = root / 'shredded'
+        for d in (self.data, self.cred.parent, self.run, self.bin):
+            d.mkdir(parents=True)
+        self.tpm.touch()
+        creds = self.bin / 'systemd-creds'
+        creds.write_text(FAKE_CREDS)
+        udevadm = self.bin / 'udevadm'
+        udevadm.write_text('#!/bin/sh\necho "udevadm $*" >> "$CALLS"\nexit 1\n')
+        # mountpoint -d prints $MAJMIN, or fails like a directory that is no mount.
+        mountpoint = self.bin / 'mountpoint'
+        mountpoint.write_text('#!/bin/sh\n[ -n "$MAJMIN" ] || exit 1\necho "$MAJMIN"\n')
+        for f in (creds, udevadm, mountpoint):
+            f.chmod(0o755)
+        self.sys = root / 'sys'
+        self.majmin = ''
 
-    def restore(self, encrypted):
+    def run_script(self, call):
         # shred is recorded, then really run, so a plain rm is a failure.
         script = f'''
             logger() {{ :; }}
             source "{SETUP}"
+            TPM_DEV="{self.tpm}"
+            RUN_DIR="{self.run}"
+            SYS_DEV_BLOCK="{self.sys}"
             shred() {{ printf '%s\\n' "$*" >> "{self.shredded}"; command shred "$@"; }}
-            restore_backup "{self.data}" "{self.tar}" "{encrypted}"
+            {call}
         '''
-        return subprocess.run(['bash', '-c', script], text=True, capture_output=True)
+        env = dict(os.environ, PATH=f'{self.bin}:{os.environ["PATH"]}', CALLS=str(self.calls),
+                   MAJMIN=self.majmin)
+        return subprocess.run(['bash', '-c', script], text=True, capture_output=True, env=env)
 
-    def write(self, members, recorded=None):
-        content = archive(members)
-        self.tar.write_bytes(content)
-        if recorded is not None:
-            (self.data / '.backup-sha256').write_text(recorded(content) + '\n')
+    def restore(self):
+        return self.run_script(f'restore_identity "{self.data}" "{self.cred}"')
 
-    def test_encrypted_data_takes_the_archive_its_conversion_recorded(self):
-        self.write({'etc/wendyos/device-uuid': b'0b9e8a52\n'}, lambda c: hashlib.sha256(c).hexdigest())
-        result = self.restore(1)
+    def drop_legacy(self):
+        return self.run_script(f'drop_legacy_archive "{self.legacy}"')
+
+    def calls_made(self):
+        return self.calls.read_text() if self.calls.exists() else ''
+
+    def test_sealed_identity_is_restored_into_an_empty_data(self):
+        self.cred.write_bytes(sealed(archive({'etc/wendyos/device-uuid': b'0b9e8a52\n',
+                                              'etc/wendyos/device-name': b'sealed\n'})))
+        result = self.restore()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.data / 'etc/wendyos/device-uuid').read_bytes(), b'0b9e8a52\n')
-        self.assertFalse(self.tar.exists())
-        self.assertFalse((self.data / '.backup-sha256').exists())
-        self.assertIn(str(self.tar), self.shredded.read_text(), 'the archive was not overwritten')
+        self.assertEqual((self.data / 'etc/wendyos/device-name').read_text(), 'sealed\n')
+        self.assertFalse(self.cred.exists())
+        self.assertEqual(list(self.run.iterdir()), [], 'the unsealed archive was left in /run')
+        self.assertIn(f'--refuse-null --name={NAME} ', self.calls_made())
 
-    def test_encrypted_data_refuses_an_archive_it_did_not_record(self):
-        planted = {'extensions/evil.raw': b'kernel module', 'etc/default/wendy-agent': b'repo'}
-        cases = {'no checksum in the volume': None,
-                 'a checksum of another archive': lambda c: hashlib.sha256(b'the real one').hexdigest(),
-                 'an empty checksum': lambda c: ''}
-        for name, recorded in cases.items():
-            with self.subTest(name):
-                self.write(planted, recorded)
-                result = self.restore(1)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn('not restored into the encrypted /data', result.stderr)
-                self.assertFalse((self.data / 'extensions').exists())
-                self.assertFalse((self.data / 'etc').exists())
-                self.assertTrue(self.tar.exists(), 'a refused archive must be left in place')
-
-    def test_plain_data_takes_any_archive_and_keeps_existing_files(self):
+    def test_same_uuid_on_data_keeps_the_newer_files(self):
         (self.data / 'etc/wendyos').mkdir(parents=True)
-        (self.data / 'etc/wendyos/device-name').write_text('kept\n')
-        self.write({'etc/wendyos/device-uuid': b'0b9e8a52\n', 'etc/wendyos/device-name': b'replaced\n'})
-        result = self.restore(0)
+        (self.data / 'etc/wendyos/device-uuid').write_text('0b9e8a52\n')
+        (self.data / 'etc/wendyos/device-name').write_text('renamed since\n')
+        self.cred.write_bytes(sealed(archive({'etc/wendyos/device-uuid': b'0b9e8a52\n',
+                                              'etc/wendyos/device-name': b'sealed\n',
+                                              'etc/wendy-agent/device.pem': b'cert\n'})))
+        result = self.restore()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.data / 'etc/wendyos/device-name').read_text(), 'renamed since\n')
+        self.assertEqual((self.data / 'etc/wendy-agent/device.pem').read_bytes(), b'cert\n')
+        self.assertFalse(self.cred.exists())
+
+    def test_another_uuid_on_data_gives_way_to_the_sealed_identity(self):
+        # A restore that failed once let the generators make a new identity.
+        (self.data / 'etc/wendyos').mkdir(parents=True)
+        (self.data / 'etc/wendyos/device-uuid').write_text('generated\n')
+        (self.data / 'etc/wendyos/device-name').write_text('generated\n')
+        (self.data / 'etc/wendyos/other').write_text('kept\n')
+        self.cred.write_bytes(sealed(archive({'etc/wendyos/device-uuid': b'0b9e8a52\n',
+                                              'etc/wendyos/device-name': b'sealed\n'})))
+        result = self.restore()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.data / 'etc/wendyos/device-uuid').read_bytes(), b'0b9e8a52\n')
-        self.assertEqual((self.data / 'etc/wendyos/device-name').read_text(), 'kept\n')
-        self.assertFalse(self.tar.exists())
+        self.assertEqual((self.data / 'etc/wendyos/device-name').read_text(), 'sealed\n')
+        self.assertEqual((self.data / 'etc/wendyos/other').read_text(), 'kept\n')
+        self.assertFalse(self.cred.exists())
+
+    def test_encrypted_data_is_never_restored_into(self):
+        self.majmin = '253:0'
+        uuid = self.sys / '253:0/dm/uuid'
+        uuid.parent.mkdir(parents=True)
+        uuid.write_text('CRYPT-LUKS2-0123456789abcdef-data\n')
+        self.cred.write_bytes(sealed(archive({'etc/wendyos/device-uuid': b'0b9e8a52\n'})))
+        result = self.restore()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(self.data.iterdir()), [])
+        self.assertTrue(self.cred.exists(), 'the unlock removes it, not the restore')
+        self.assertEqual(self.calls_made(), '', 'nothing may be unsealed for an encrypted /data')
+
+    def test_other_device_mapper_targets_are_not_taken_for_encryption(self):
+        self.majmin = '253:1'
+        uuid = self.sys / '253:1/dm/uuid'
+        uuid.parent.mkdir(parents=True)
+        uuid.write_text('LVM-abcdef\n')
+        self.cred.write_bytes(sealed(archive({'etc/wendyos/device-uuid': b'0b9e8a52\n'})))
+        result = self.restore()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.data / 'etc/wendyos/device-uuid').read_bytes(), b'0b9e8a52\n')
+
+    @unittest.skipIf(os.geteuid() == 0, 'a read-only directory does not stop root')
+    def test_restore_cut_short_leaves_no_uuid_and_the_retry_completes_it(self):
+        self.cred.write_bytes(sealed(archive({'etc/wendyos/device-uuid': b'0b9e8a52\n',
+                                              'etc/wendy-agent/device-key.pem': b'key\n'})))
+        agent = self.data / 'etc/wendy-agent'
+        agent.mkdir(parents=True)
+        agent.chmod(0o555)
+        try:
+            result = self.restore()
+        finally:
+            agent.chmod(0o755)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.data / 'etc/wendyos/device-uuid').exists(),
+                         'a uuid left by a failed restore makes the retry keep its files')
+        self.assertTrue(self.cred.exists())
+        result = self.restore()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((agent / 'device-key.pem').read_bytes(), b'key\n')
+        self.assertEqual((self.data / 'etc/wendyos/device-uuid').read_bytes(), b'0b9e8a52\n')
+        self.assertFalse(self.cred.exists())
+
+    def test_credential_this_tpm_did_not_seal_is_refused_and_kept(self):
+        planted = archive({'extensions/evil.raw': b'kernel module', 'etc/default/wendy-agent': b'repo'})
+        cases = {'a keyless credential': sealed(planted, key='null'),
+                 'a credential with another name': sealed(planted, name='other'),
+                 'not a credential at all': planted}
+        for name, content in cases.items():
+            with self.subTest(name):
+                self.cred.write_bytes(content)
+                result = self.restore()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('does not unseal', result.stderr)
+                self.assertEqual(list(self.data.iterdir()), [])
+                self.assertTrue(self.cred.exists(), 'a credential that may be ours must be kept')
+                self.assertEqual(list(self.run.iterdir()), [])
+
+    def test_failed_extract_keeps_the_credential(self):
+        self.cred.write_bytes(sealed(b'not a tar archive' * 64))
+        result = self.restore()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('failed to extract', result.stderr)
+        self.assertTrue(self.cred.exists())
+        self.assertEqual(list(self.run.iterdir()), [])
+
+    def test_waits_for_the_tpm_only_when_it_is_absent(self):
+        self.cred.write_bytes(sealed(archive({'etc/wendyos/device-uuid': b'0b9e8a52\n'})))
+        self.tpm.unlink()
+        self.restore()
+        self.assertIn(f'udevadm wait --timeout=90 {self.tpm}', self.calls_made())
 
     def test_nothing_to_restore_is_not_an_error(self):
-        for encrypted in (0, 1):
-            with self.subTest(encrypted=encrypted):
-                self.assertEqual(self.restore(encrypted).returncode, 0)
+        self.tpm.unlink()
+        self.assertEqual(self.restore().returncode, 0)
+        self.assertEqual(self.calls_made(), '', 'no credential, so no TPM wait and no unseal')
+
+    def test_legacy_plaintext_archive_is_shredded_not_restored(self):
+        self.legacy.write_bytes(archive({'etc/wendyos/device-uuid': b'0b9e8a52\n'}))
+        result = self.drop_legacy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.legacy.exists())
+        self.assertEqual(list(self.data.iterdir()), [])
+        self.assertIn(str(self.legacy), self.shredded.read_text(), 'the archive was not overwritten')
+
+    def test_legacy_symlink_is_unlinked_not_followed(self):
+        target = self.data / 'target'
+        target.write_bytes(b'precious')
+        self.legacy.symlink_to(target)
+        result = self.drop_legacy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.legacy.is_symlink())
+        self.assertEqual(target.read_bytes(), b'precious')
+        self.assertFalse(self.shredded.exists())
+
+    def test_no_legacy_archive_is_not_an_error(self):
+        self.assertEqual(self.drop_legacy().returncode, 0)
 
 
 if __name__ == '__main__':

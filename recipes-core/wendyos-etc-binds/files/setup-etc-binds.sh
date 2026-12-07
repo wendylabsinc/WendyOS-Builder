@@ -12,15 +12,26 @@ NM_CONNECTIONS="NetworkManager/system-connections"
 CONFIG_DIR="/config"
 BACKUP_DIR="${CONFIG_DIR}/backup"
 
-# Written by wendyos-data.sh before it wipes /data for an encryption
-# conversion. Paths inside are relative to /data. What goes in is its business,
-# not ours: the archive carries its own list, so adding a file to it is a
-# one-line change there and no change here.
-BACKUP_TAR="${BACKUP_DIR}/configuration.tar"
+# The device identity a /data encryption conversion sealed to the TPM, left
+# here when it rolled back or was cut short. Path and credential name are
+# wendyos-data.sh's (PRESERVE_CRED, PRESERVE_CRED_NAME). Paths inside the
+# archive are relative to /data and its list is that script's business.
+IDENTITY_CRED="${BACKUP_DIR}/identity.cred"
+IDENTITY_CRED_NAME="wendyos-identity"
 
-# The SHA-256 of that archive, written by the same conversion at the root of
-# the volume it made. See restore_backup.
-BACKUP_SUM_NAME=".backup-sha256"
+# The plaintext identity archive older images left here. Never restored:
+# nothing proves where it came from.
+LEGACY_TAR="${BACKUP_DIR}/configuration.tar"
+
+# The TPM that unseals IDENTITY_CRED; the Jetson fTPM appears seconds into boot.
+TPM_DEV=/dev/tpmrm0
+TPM_WAIT=90
+
+# tmpfs: the unsealed identity never reaches a disk.
+RUN_DIR=/run
+
+# Where a block device's dm/uuid is read; tests point it elsewhere.
+SYS_DEV_BLOCK=/sys/dev/block
 
 log_info() {
     logger -t "${LOG_TAG}" -p user.info "$1"
@@ -101,73 +112,101 @@ restore_device_type() {
     return 1
 }
 
-# 0 when the filesystem mounted at $1 is on an unlocked LUKS volume. /proc/mounts
-# lists an over-mount last, so the last line for the mount point wins.
-mounted_on_luks() {
-    local where="$1" dev="" src mnt _rest
-    while read -r src mnt _rest; do
-        if [ "$mnt" = "$where" ]; then
-            dev="$src"
-        fi
-    done < /proc/mounts
-    [ -n "$dev" ] || return 1
-    dev=$(readlink -f "$dev") || return 1
-    # Every dm-crypt mapping's UUID starts with CRYPT-; a partition has none.
-    [[ "$(cat "/sys/class/block/${dev##*/}/dm/uuid" 2>/dev/null)" == CRYPT-* ]]
+# 0 when the filesystem mounted at $1 is on dm-crypt: every such mapping's DM
+# UUID starts with CRYPT-, and a partition has no DM UUID at all.
+on_dm_crypt() {
+    local majmin uuid
+    majmin=$(mountpoint -d "$1" 2>/dev/null) || return 1
+    uuid=$(cat "${SYS_DEV_BLOCK}/${majmin}/dm/uuid" 2>/dev/null) || return 1
+    [[ "$uuid" == CRYPT-* ]]
 }
 
-# Put back what a /data encryption conversion carried across the wipe.
-# $1 the mounted /data, $2 the archive, $3 "1" when /data is encrypted.
-#
-# The archive waits on /config, which is not encrypted: anyone holding the disk
-# can write to it. It is unpacked here as root, so on an encrypted /data it
-# would be the one way to put files inside the volume without its key -- a
-# driver add-on that loads a kernel module, an updater setting, an SSH key. An
-# encrypted /data therefore takes the archive only when its SHA-256 matches the
-# one wendyos-data.sh wrote inside the volume during the conversion. A plain
-# /data takes any archive, as before: it is exactly as writable as /config.
-restore_backup() {
-    local data="$1" archive="$2" encrypted="$3"
-    local sum_file="${data}/${BACKUP_SUM_NAME}" want have
+# Put back the identity a conversion sealed on /config. $1 the mounted /data,
+# $2 the sealed archive. Unpacked only if this device's TPM unseals it, and
+# only into a plain /data, which anyone holding the disk can write anyway: an
+# encrypted one already holds its identity, so a credential there is a replay.
+restore_identity() {
+    local data="$1" cred="$2" plain rc=0 sealed_uuid skip="--skip-old-files"
 
-    [ -f "$archive" ] || return 0
+    [ -f "$cred" ] || return 0
 
-    if [ "$encrypted" = "1" ]; then
-        want=$(tr -d '[:space:]' < "$sum_file" 2>/dev/null) || want=""
-        have=$(sha256sum < "$archive") || have=""
-        have="${have%% *}"
-        if [ -z "$want" ] || [ "$want" != "$have" ]; then
-            # Left where it is: it may be evidence, and it is not ours to delete.
-            log_error "Phase 0: ${archive} is not the archive this volume's conversion wrote, so it is not restored into the encrypted /data"
-            return 1
-        fi
+    if on_dm_crypt "$data"; then
+        log_info "Phase 0: /data is encrypted and holds its identity, so ${cred} is not restored"
+        return 0
     fi
 
-    log_info "Phase 0: restoring ${archive} into ${data}"
+    if [ ! -e "$TPM_DEV" ]; then
+        log_info "Phase 0: waiting up to ${TPM_WAIT} seconds for ${TPM_DEV} to unseal ${cred}"
+        udevadm wait --timeout="${TPM_WAIT}" "$TPM_DEV" >/dev/null 2>&1 || true
+    fi
 
-    # -v so the journal names every file, which is the only record that the
-    # device kept its identity across the conversion.
-    if ! tar -C "$data" -xpvf "$archive" --skip-old-files
-    then
-        # Left in place so the next boot tries again.
-        log_error "Phase 0: failed to extract ${archive}, keeping it for the next boot"
+    if ! plain=$(mktemp "${RUN_DIR}/wendyos-identity.XXXXXX"); then
+        log_error "Phase 0: no room in /run to unseal ${cred}, keeping it for the next boot"
         return 1
     fi
-
-    # The archive holds the device key and the Wi-Fi passwords in the clear, so
-    # it is overwritten before it is unlinked: a plain rm leaves them readable
-    # in free space on a partition nothing encrypts. Only the archive goes. The
-    # directory stays for whatever else comes to live on /config/backup.
-    # ponytail: an in-place overwrite. Flash may keep the old pages below the
-    # block layer; sealing the archive to the TPM when it is written is the
-    # upgrade if that matters.
-    if shred -u -n 1 "$archive" 2>/dev/null || rm -f "$archive"
+    # --refuse-null: by default systemd-creds accepts a keyless credential when
+    # Secure Boot is off, and forging one needs no TPM.
+    if ! (umask 077 && systemd-creds decrypt --refuse-null --name="${IDENTITY_CRED_NAME}" "$cred" "$plain")
     then
-        rm -f "$sum_file" || true
-        log_info "Phase 0: restore complete, removed ${archive}"
+        log_error "Phase 0: ${cred} does not unseal with this device's TPM, keeping it for the next boot"
+        rc=1
     else
-        log_error "Phase 0: failed to remove ${archive} after a complete restore"
+        # A sealed uuid other than the one on /data means /data's identity was
+        # made after the wipe: the sealed files win, as in the conversion.
+        sealed_uuid=$(tar -xOf "$plain" etc/wendyos/device-uuid 2>/dev/null) || sealed_uuid=""
+        if [ -n "$sealed_uuid" ] &&
+            [ "$sealed_uuid" != "$(cat "${data}/etc/wendyos/device-uuid" 2>/dev/null)" ]
+        then
+            skip="--overwrite"
+        fi
+        # The uuid goes last, once the rest is on the disk: a restore cut short
+        # must not leave the uuid that makes the next one keep its files.
+        # -v so the journal names every file, which is the only record that
+        # the device kept its identity across the conversion.
+        if ! tar -C "$data" -xpvf "$plain" "$skip" --exclude=etc/wendyos/device-uuid ||
+            ! sync ||
+            { [ -n "$sealed_uuid" ] && ! tar -C "$data" -xpvf "$plain" "$skip" etc/wendyos/device-uuid; }
+        then
+            log_error "Phase 0: failed to extract ${cred}, keeping it for the next boot"
+            rc=1
+        fi
     fi
+    rm -f "$plain"
+    [ "$rc" -eq 0 ] || return 1
+
+    # The files reach the disk before their only other copy goes.
+    sync
+    if rm -f "$cred"
+    then
+        log_info "Phase 0: restore complete, removed ${cred}"
+    else
+        log_error "Phase 0: failed to remove ${cred} after a complete restore"
+    fi
+    return 0
+}
+
+# Remove the plaintext archive an older image left: it holds the device key and
+# the Wi-Fi passwords in the clear. A symlink is unlinked, never followed.
+drop_legacy_archive() {
+    local archive="$1"
+
+    if [ -L "$archive" ]
+    then
+        rm -f "$archive"
+    elif [ -f "$archive" ]
+    then
+        # Overwritten first: a plain rm leaves the secrets in free space.
+        shred -u -n 1 "$archive" 2>/dev/null || rm -f "$archive"
+    else
+        return 0
+    fi
+
+    if [ -e "$archive" ] || [ -L "$archive" ]
+    then
+        log_error "Phase 0: failed to remove ${archive}, a plaintext identity archive"
+        return 1
+    fi
+    log_info "Phase 0: removed ${archive}, a plaintext identity archive from an older image, without restoring it"
     return 0
 }
 
@@ -191,18 +230,20 @@ log_info "Setting up persistent /etc bind mounts from /data"
 
 # PHASE 0: put back what a /data encryption conversion carried across the wipe.
 #
-# Converting /data to LUKS destroys it, so wendyos-data.sh copies the device
-# identity, the saved network connections and the agent's cloud enrollment to
-# /config first. Without this the device comes back with a new uuid and a new
-# name, a stranger to the fleet, no longer enrolled, and with no way onto the
-# network.
+# Converting /data to LUKS destroys it, so wendyos-data.sh seals the device
+# identity, the saved network connections and the agent's cloud enrollment on
+# /config first, and writes them into the new volume itself. A conversion that
+# rolled back or was cut short leaves the sealed copy, and this puts it back.
+# Without it the device comes back with a new uuid and a new name, a stranger
+# to the fleet, no longer enrolled, and with no way onto the network.
 #
 # It has to run here, before Phase 1, and before the uuid and name generators
 # this unit is ordered Before=, so the files are under /data/etc before
 # anything binds them or decides they are missing and makes new ones.
 #
-# --skip-old-files is the whole "never overwrite /data" rule, and it is why the
-# order below it no longer matters as much as it looks: tar decides PER FILE,
+# --skip-old-files keeps what /data already holds, unless the sealed uuid
+# differs from /data's: then /data's identity was made after the wipe and the
+# sealed files win (--overwrite). tar decides PER FILE,
 # so Phase 2 creating an empty /etc/NetworkManager/system-connections cannot
 # make a later run conclude the profiles inside it are already there. A check
 # on the directory would have. Not --keep-old-files: that one treats an
@@ -221,14 +262,10 @@ if ! mountpoint -q "${CONFIG_DIR}"
 then
     log_info "Phase 0: ${CONFIG_DIR} is not mounted, so there is nothing to restore from it"
 else
-    # Not a reason to fail this service: the bind mounts below still have to
-    # be set up, and restore_backup has said what went wrong.
-    DATA_ENCRYPTED=0
-    if mounted_on_luks /data
-    then
-        DATA_ENCRYPTED=1
-    fi
-    restore_backup /data "${BACKUP_TAR}" "${DATA_ENCRYPTED}" || true
+    # Not a reason to fail this unit: the uuid and name generators Require= it,
+    # and both functions have said what went wrong.
+    restore_identity /data "${IDENTITY_CRED}" || true
+    drop_legacy_archive "${LEGACY_TAR}" || true
 fi
 
 # PHASE 1: identity files persistence (device-uuid, device-name)
