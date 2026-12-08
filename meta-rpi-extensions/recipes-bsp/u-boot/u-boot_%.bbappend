@@ -9,7 +9,11 @@ FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 # The wildcard filename keeps this append from dangling on the rpi3/rpi4 U-Boot,
 # where the :raspberrypi5 overrides are inert.
 SRC_URI:append:raspberrypi5 = " \
-    file://rpi5-bootdelay.cfg \
     file://rpi5-boot.cfg \
     file://0001-nvme-phys-to-bus.patch \
     "
+
+# Every Pi: no autoboot countdown, so no key on the UART or a USB keyboard can
+# stop the boot at a U-Boot prompt. The Pi 3 and Pi 4 kept the stock two-second
+# countdown until this applied to them too.
+SRC_URI:append:rpi = " file://bootdelay.cfg"
