@@ -1,0 +1,17 @@
+From: Adrian Bularca <adrian.bularca@gmail.com>
+Subject: [PATCH] grub: do not search the disks for grub.cfg
+
+GRUB sets root and prefix to the partition it was loaded from. The
+search then moves root to the first disk that holds /EFI/BOOT/grub.cfg,
+so with a second disk of the same system attached, grub.cfg, grubenv
+and the kernel can come from that disk. Without the search GRUB keeps
+the disk it was loaded from.
+
+Upstream-Status: Inappropriate [oe-core added the search for images that also boot from optical media; WendyOS x86 boots from a disk only]
+Signed-off-by: Adrian Bularca <adrian.bularca@gmail.com>
+---
+--- a/cfg
++++ b/cfg
+@@ -1,2 +1 @@
+-search --file --set=root --hint-efi=$cmdpath /EFI/BOOT/grub.cfg
+ set prefix=($root)/EFI/BOOT
