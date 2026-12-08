@@ -1,12 +1,15 @@
 Subject: [PATCH] NAN: advertise the configured discovery window intervals
 
 The driver may join the cluster on 2.4 GHz alone. Advertise the wake
-intervals the driver accepted at start or reconfiguration, including zero
-for disabled 5 GHz discovery. Preserve schedule map IDs and supported
-data bands.
+intervals the driver accepted at start or reconfiguration, including
+zero for disabled 5 GHz discovery. Preserve schedule map IDs and
+supported data bands. Until NAN starts, keep advertising one window per
+interval, and reject configured intervals outside 1-5 (0-5 for 5 GHz).
 
 Upstream-Status: Pending
 ---
+diff --git a/src/nan/nan.c b/src/nan/nan.c
+index e9be38c..2d9c31b 100644
 --- a/src/nan/nan.c
 +++ b/src/nan/nan.c
 @@ -11,6 +11,7 @@
@@ -17,7 +20,7 @@ Upstream-Status: Pending
  #include "pasn/pasn_common.h"
  #include "nan.h"
  #include "nan_i.h"
-@@ -366,6 +367,22 @@
+@@ -366,6 +367,22 @@ static int nan_gen_bigtk(struct nan_data *nan)
  }
  
  
@@ -40,7 +43,7 @@ Upstream-Status: Pending
  int nan_start(struct nan_data *nan, const struct nan_cluster_config *config)
  {
  	int ret;
-@@ -382,6 +399,7 @@
+@@ -382,6 +399,7 @@ int nan_start(struct nan_data *nan, const struct nan_cluster_config *config)
  		wpa_printf(MSG_DEBUG, "NAN: Failed to start - ret=%d", ret);
  		return ret;
  	}
@@ -48,7 +51,7 @@ Upstream-Status: Pending
  	nan->nan_started = 1;
  
  	if (nan_gen_igtk(nan) < 0 || nan_gen_bigtk(nan) < 0) {
-@@ -409,6 +427,8 @@
+@@ -409,6 +427,8 @@ int nan_update_config(struct nan_data *nan,
  	if (ret)
  		wpa_printf(MSG_DEBUG, "NAN: Failed to update config. ret=%d",
  			   ret);
@@ -57,35 +60,24 @@ Upstream-Status: Pending
  
  	return ret;
  }
---- a/wpa_supplicant/nan_supplicant.c
-+++ b/wpa_supplicant/nan_supplicant.c
-@@ -1396,10 +1396,6 @@
- 		wpa_printf(MSG_DEBUG, "NAN: security capabilities=0x%02x",
- 			   nan.security_capab);
- 	}
--
--	nan.dev_capa.cdw_info =
--		((1 << NAN_CDW_INFO_2G_POS) & NAN_CDW_INFO_2G_MASK) |
--		((1 << NAN_CDW_INFO_5G_POS) & NAN_CDW_INFO_5G_MASK);
- 
- 	/*
- 	 * Wi-Fi Aware spec v4.0, Table 80 defines the 2.4 GHz and 5 GHz CDW
+diff --git a/src/nan/nan_module_tests.c b/src/nan/nan_module_tests.c
+index 4463183..0e7f526 100644
 --- a/src/nan/nan_module_tests.c
 +++ b/src/nan/nan_module_tests.c
-@@ -279,6 +279,12 @@
- 
- 	wpa_printf(MSG_INFO, "%s: Running actions done", __func__);
- 	return 0;
-+}
-+
-+
-+static int nan_test_update_cb(void *ctx, const struct nan_cluster_config *config)
-+{
-+	return config->master_pref ? 0 : -1;
+@@ -297,6 +297,12 @@ static int nan_test_run_actions(struct nan_test_global *global)
  }
  
  
-@@ -923,6 +929,7 @@
++static int nan_test_update_cb(void *ctx, const struct nan_cluster_config *config)
++{
++	return config->master_pref ? 0 : -1;
++}
++
++
+ static int nan_test_start_cb(void *ctx, const struct nan_cluster_config *config)
+ {
+ 	struct nan_device *dev = ctx;
+@@ -955,6 +961,7 @@ static int nan_test_dev_init(struct nan_device *dev)
  	nan.cb_ctx = dev;
  
  	nan.start = nan_test_start_cb;
@@ -93,7 +85,7 @@ Upstream-Status: Pending
  	nan.stop = nan_test_stop_cb;
  	nan.ndp_action_notif = nan_test_ndp_action_notfi_cb;
  	nan.ndp_connected = nan_test_ndp_connected_cb;
-@@ -932,8 +939,6 @@
+@@ -964,8 +971,6 @@ static int nan_test_dev_init(struct nan_device *dev)
  	nan.is_valid_publish_id = nan_test_is_valid_publish_id_cb;
  	nan.set_peer_schedule = nan_test_set_peer_schedule_cb;
  
@@ -102,7 +94,7 @@ Upstream-Status: Pending
  	nan.dev_capa.supported_bands = NAN_DEV_CAPA_SBAND_2G |
  		NAN_DEV_CAPA_SBAND_5G |
  		NAN_DEV_CAPA_SBAND_6G;
-@@ -1031,6 +1036,8 @@
+@@ -1063,6 +1068,8 @@ nan_test_setup_devices(struct nan_test_global *global,
  	struct nan_cluster_config cconf = {
  		.master_pref = 2,
  		.dual_band = 1,
@@ -111,7 +103,7 @@ Upstream-Status: Pending
  	};
  	/*
  	 * Device attributes containing:
-@@ -1590,8 +1597,63 @@
+@@ -1671,8 +1678,63 @@ int nan_test_crypto(void)
  }
  
  
@@ -175,3 +167,45 @@ Upstream-Status: Pending
  	if (nan_ndl_test_ndc_attrs())
  		return -1;
  	if (nan_test_crypto())
+diff --git a/wpa_supplicant/nan_supplicant.c b/wpa_supplicant/nan_supplicant.c
+index f66aa66..48f190b 100644
+--- a/wpa_supplicant/nan_supplicant.c
++++ b/wpa_supplicant/nan_supplicant.c
+@@ -1397,6 +1397,7 @@ int wpas_nan_init(struct wpa_supplicant *wpa_s)
+ 			   nan.security_capab);
+ 	}
+ 
++	/* Advertised until NAN_START applies the configured intervals */
+ 	nan.dev_capa.cdw_info =
+ 		((1 << NAN_CDW_INFO_2G_POS) & NAN_CDW_INFO_2G_MASK) |
+ 		((1 << NAN_CDW_INFO_5G_POS) & NAN_CDW_INFO_5G_MASK);
+@@ -1742,7 +1743,7 @@ int wpas_nan_set(struct wpa_supplicant *wpa_s, char *cmd)
+ 		return 0;                                            \
+ 	}
+ 
+-#define NAN_PARSE_BAND(_str)						\
++#define NAN_PARSE_BAND(_str, _min_dw)					\
+ 	if (os_strcmp(#_str, cmd) == 0) {				\
+ 		int a, b, c, d;						\
+ 									\
+@@ -1755,7 +1756,7 @@ int wpas_nan_set(struct wpa_supplicant *wpa_s, char *cmd)
+ 									\
+ 		if (a < NAN_MIN_RSSI_CLOSE ||				\
+ 		    b < NAN_MIN_RSSI_MIDDLE ||				\
+-		    a <= b) {						\
++		    a <= b || c < (_min_dw) || c > 5) {		\
+ 			wpa_printf(MSG_DEBUG,				\
+ 				   "NAN: Invalid value for " #_str);	\
+ 			return -1;					\
+@@ -1774,8 +1775,9 @@ int wpas_nan_set(struct wpa_supplicant *wpa_s, char *cmd)
+ 	NAN_PARSE_INT(scan_dwell_time, 10, 150);
+ 	NAN_PARSE_INT(discovery_beacon_interval, 50, 200);
+ 
+-	NAN_PARSE_BAND(low_band_cfg);
+-	NAN_PARSE_BAND(high_band_cfg);
++	/* Committed DW interval: 2.4 GHz 1-5, 5 GHz 0 (none) to 5 */
++	NAN_PARSE_BAND(low_band_cfg, 1);
++	NAN_PARSE_BAND(high_band_cfg, 0);
+ 
+ 	if (os_strcmp("cluster_id", cmd) == 0) {
+ 		u8 cluster_id[ETH_ALEN];
