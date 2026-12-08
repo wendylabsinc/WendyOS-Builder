@@ -1,0 +1,47 @@
+From: Adrian Bularca <adrian.bularca@gmail.com>
+Subject: [PATCH] initramfs-framework: mount /proc, /sys, /run and /dev with systemd's options
+
+The finish module moves these mounts into the root filesystem. systemd
+leaves a mount point that is already mounted alone. So the booted system
+keeps /run with mode 1777 and without nosuid and nodev, and /proc and
+/sys without nosuid, nodev and noexec. Each mount now gets the options
+that systemd's mount table (src/shared/mount-setup.c) uses for it.
+
+On /dev the kernel applies only nosuid and strictatime. A mount of
+devtmpfs takes the mount the kernel already has, so mode and size
+change nothing there. They are kept so that the line equals systemd's.
+
+Upstream-Status: Pending
+Signed-off-by: Adrian Bularca <adrian.bularca@gmail.com>
+---
+--- a/init
++++ b/init
+@@ -82,9 +82,9 @@
+ 
+ # initialize /proc, /sys and /run/lock
+ mkdir -p /proc /sys /run
+-mount -t proc proc /proc
+-mount -t sysfs sysfs /sys
+-mount -t tmpfs tmpfs /run
++mount -t proc -o nosuid,nodev,noexec proc /proc
++mount -t sysfs -o nosuid,nodev,noexec sysfs /sys
++mount -t tmpfs -o mode=0755,nosuid,nodev,strictatime,size=20%,nr_inodes=800k tmpfs /run
+ mkdir -p /run/lock
+ 
+ # populate bootparam environment
+@@ -136,13 +136,13 @@
+ # Keep efivarfs available in the initramfs by default.  Systems which
+ # provide it from the real root filesystem can opt out of the early mount.
+ if [ "${bootparam_initramfs_efivarfs:-1}" != "0" ] && [ -d "$EFI_DIR" ]; then
+-	mount -t efivarfs none /sys/firmware/efi/efivars
++	mount -t efivarfs -o nosuid,nodev,noexec none /sys/firmware/efi/efivars
+ fi
+ 
+ # use /dev with devtmpfs
+ if grep -q devtmpfs /proc/filesystems; then
+ 	mkdir -p /dev
+-	mount -t devtmpfs devtmpfs /dev
++	mount -t devtmpfs -o mode=0755,nosuid,strictatime,size=4m devtmpfs /dev
+ else
+ 	if [ ! -d /dev ]; then
+ 		fatal "ERROR: /dev doesn't exist and kernel doesn't have devtmpfs enabled."
