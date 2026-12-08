@@ -1,9 +1,10 @@
 # WendyOS x86 A/B fstab (wendyos-update OTA stack).
 #
-# Deliberately NO "/" entry: the rootfs slot is A/B and is mounted by the kernel
-# from the root= that GRUB sets per slot (root=PARTLABEL=rootfsA|rootfsB, see
-# grubAB.cfg), so a fixed root device here would be wrong on the other slot. GRUB
-# mounts "/" read-write via `rw` in the kernel cmdline, matching the RPi A/B fstab.
+# Deliberately NO "/" entry: the rootfs slot is A/B. GRUB names the slot on the
+# kernel command line (root=PARTLABEL=rootfsA|rootfsB, see grubAB.cfg), and the
+# initramfs mounts it, or the kernel when it carries no initramfs. A fixed root
+# device here would be wrong on the other slot. The command line carries `rw` and
+# no `ro`, so "/" is mounted read-write, matching the RPi A/B fstab.
 #
 # /var/volatile tmpfs: shipped by stock oe-core base-files (our custom fstab
 # replaces that file, so carry it). Keeps churny /var data in RAM.

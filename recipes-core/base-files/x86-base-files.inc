@@ -8,10 +8,12 @@ SRC_URI:append = " \
 # x86 uses the wendyos-update A/B layout (two rootfs slots): the stock wic fstab
 # update is disabled (WIC_CREATE_EXTRA_ARGS = "--no-fstab-update") because a baked
 # "/" entry would be wrong on the other slot. Install our A/B fstab instead — no
-# "/" entry (GRUB mounts the slot via root=PARTLABEL in grubAB.cfg), /boot stays
-# mounted so the grubenv connector can edit EFI/BOOT/grubenv, /boot is
-# referenced by LABEL, /config by the /dev/wendyos/config link and /data by the
-# /dev/wendyos/data alias, so there is nothing to substitute.
+# "/" entry (GRUB names the slot on the kernel command line, root=PARTLABEL= in
+# grubAB.cfg, and the initramfs mounts it, or the kernel when it carries no
+# initramfs), /boot stays mounted so the grubenv connector can edit
+# EFI/BOOT/grubenv, /boot is referenced by LABEL, /config by the
+# /dev/wendyos/config link and /data by the /dev/wendyos/data alias, so there is
+# nothing to substitute.
 #
 # Installed unconditionally for x86 (the generic x86 board is being converted to
 # A/B). It does not depend on WENDYOS_OTA, so it is correct both in Phase 1
