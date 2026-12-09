@@ -60,8 +60,7 @@ jobs:
   # detect-changes: compute the build matrix.
   # On main / workflow_dispatch we always build every device (nightly).
   # On pull_request we build every device so `wendy os install --pr` has an
-  # image for the user's target — except a driver-only PR, which changes no OS
-  # and is covered by drivers.yml instead.
+  # image for the user's target. Driver changes count too: images bundle them.
   # ---------------------------------------------------------------------------
   detect-changes:
     name: Detect affected devices
@@ -76,29 +75,6 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ inputs.version }}
-
-      # No OS rebuild can change an add-on built against a published devkit.
-      # 'os' is '**' minus the driver paths, so a PR touching both still builds.
-      - id: filter
-        if: github.event_name == 'pull_request'
-        uses: dorny/paths-filter@v4
-        with:
-          filters: |
-            drivers:
-              - 'drivers/**'
-              - 'scripts/build-driver.sh'
-              - 'scripts/pack-sysext.sh'
-              - 'scripts/resolve_driver_manifest.py'
-              - 'scripts/stage_native_driver.py'
-              - 'scripts/driver_native_test.py'
-            os:
-              - '**'
-              - '!drivers/**'
-              - '!scripts/build-driver.sh'
-              - '!scripts/pack-sysext.sh'
-              - '!scripts/resolve_driver_manifest.py'
-              - '!scripts/stage_native_driver.py'
-              - '!scripts/driver_native_test.py'
 
       - id: version
         env:
@@ -136,9 +112,6 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_DEVICE: ${{ inputs.device }}
-          FILTER_DRIVERS: ${{ steps.filter.outputs.drivers }}
-          FILTER_OS: ${{ steps.filter.outputs.os }}
-          PR_BASE: ${{ github.base_ref }}
         run: |
           set -euo pipefail
 
@@ -224,18 +197,8 @@ jobs:
             exit 0
           fi
 
-          # A driver-only PR builds no OS image: drivers.yml covers it against the
-          # already-published devkit, in minutes rather than hours.
-          # A stacked PR can inherit unpublished OS prerequisites. Build its
-          # images too until the stack is merged and it targets main directly.
-          if [[ "$PR_BASE" == "main" && "${FILTER_DRIVERS:-}" == "true" && "${FILTER_OS:-}" != "true" ]]; then
-            echo "Trigger=pull_request: driver-only change, skipping the device matrix."
-            echo 'matrix={"include":[]}' >> "$GITHUB_OUTPUT"
-            echo "devices=" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          # Any other PR builds every device, so --pr installs resolve.
+          # Every PR builds every device, so --pr installs resolve. Driver changes feed
+          # the bundled add-on in six images, so there is no driver-only skip.
           echo "Trigger=pull_request: force-building all devices for --pr installs."
           emit_all
           exit 0
@@ -1417,8 +1380,8 @@ jobs:
   drivers:
     name: Driver add-ons
     needs: [detect-changes, publish, publish-pr]
-    # No devices check: a driver-only PR skips the matrix and is exactly the
-    # case this job has to cover.
+    # No devices check: drivers.yml builds for every device with a devkit,
+    # from this run or already published.
     if: ${{ !cancelled() }}
     # A called workflow cannot widen these, and id-token is not granted by
     # default, so the add-on publish could not mint an OIDC token without it.
