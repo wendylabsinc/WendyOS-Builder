@@ -35,8 +35,9 @@ class ActivationTests(unittest.TestCase):
         self.activation.write_text("pci 8086:272b\nreplace oldwifi\nreplace cfg80211\n"
                                    "reload btusb\nrestart-service wpa_supplicant.service\n")
         source = APPLY.read_text()
-        for prefix in ("/data/extensions", "/run/", "/usr/lib/", "/sys/module/",
-                       "/sys/bus/pci/devices/", "/sys/class/net/", "/proc/"):
+        for prefix in ("/data/extensions", "/run/", "/usr/lib/",
+                       "/opt/wendyos/", "/sys/module/", "/sys/bus/pci/devices/",
+                       "/sys/class/net/", "/proc/"):
             source = source.replace(prefix, str(self.root) + prefix)
         (self.root / "proc/sys/kernel").mkdir(parents=True)
         (self.root / "proc/sys/kernel/modprobe").write_text("/sbin/modprobe\n")
@@ -1204,6 +1205,164 @@ fi
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("modprobe -- oldwifi", calls)
         self.assertEqual(len(self.restores(calls)), 1)
+
+    def with_builtin(self, conf="version 1.0\npci 8086:272b\n", raw=True):
+        (self.root / "data/extensions/enabled/test-kernel/card.raw").unlink()
+        bundled = self.root / "opt/wendyos/builtin-drivers"
+        bundled.mkdir(parents=True, exist_ok=True)
+        if raw:
+            (bundled / "card.raw").touch()
+        if conf is not None:
+            (bundled / "card.conf").write_text(conf)
+
+    def reset_builtin(self):
+        # Undo a previous with_builtin() so each subTest starts from the setUp state.
+        bundled = self.root / "opt/wendyos/builtin-drivers"
+        for leftover in bundled.glob("*") if bundled.is_dir() else []:
+            leftover.unlink()
+        (self.root / "data/extensions/enabled/test-kernel/card.raw").touch()
+
+    def linked(self):
+        return sorted(p.name for p in (self.root / "run/extensions").iterdir())
+
+    def run_late(self, name="card"):
+        result = subprocess.run(["sh", str(self.script), "--late", name], env=self.env,
+                                capture_output=True, text=True, check=False)
+        return result, self.log.read_text().splitlines()
+
+    def test_late_skips_active_payload(self):
+        self.with_builtin()
+        state = self.root / "usr/lib/wendyos-driver-state/card"
+        state.mkdir(parents=True)
+        (state / "files").touch()
+        result, calls = self.run_late()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(c.startswith("systemd-sysext") for c in calls))
+
+    def test_late_skips_disabled(self):
+        self.with_builtin()
+        disabled = self.root / "data/extensions/disabled"
+        disabled.mkdir(parents=True)
+        (disabled / "card").touch()
+        result, calls = self.run_late()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(c.startswith("systemd-sysext") for c in calls))
+
+    def test_late_activates_like_subject(self):
+        self.with_builtin()
+        result, calls = self.run_late()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("modprobe -- newwifi", calls)
+
+    def test_late_rejects_bad_name(self):
+        result, _ = self.run_late("../x")
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_builtin_without_card_never_merges(self):
+        self.with_builtin()
+        (self.root / "sys/bus/pci/devices/card/device").write_text("0x1234\n")
+        result, calls = self.run_apply("")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(c.startswith(("systemd-sysext", "depmod")) for c in calls))
+        self.assertEqual(self.linked(), [])
+
+    def test_builtin_with_card_activates(self):
+        self.with_builtin()
+        result, calls = self.run_apply("")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("modprobe -- newwifi", calls)
+        link = self.root / "run/extensions/card.raw"
+        self.assertTrue(os.readlink(link).endswith("opt/wendyos/builtin-drivers/card.raw"))
+
+    def test_data_copy_shadows_builtin(self):
+        self.with_builtin()
+        (self.root / "data/extensions/enabled/test-kernel/card.raw").touch()
+        result, _ = self.run_apply("")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        link = self.root / "run/extensions/card.raw"
+        self.assertTrue(os.readlink(link).endswith("data/extensions/enabled/test-kernel/card.raw"))
+
+    def test_legacy_flat_copy_shadows_builtin(self):
+        self.with_builtin()
+        (self.root / "data/extensions/enabled/card.raw").touch()
+        result, _ = self.run_apply("")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        link = self.root / "run/extensions/card.raw"
+        self.assertTrue(os.readlink(link).endswith("data/extensions/enabled/card.raw"))
+
+    def test_disabled_marker_keeps_builtin_off(self):
+        self.with_builtin()
+        (self.root / "data/extensions/disabled").mkdir()
+        (self.root / "data/extensions/disabled/card").touch()
+        result, calls = self.run_apply("")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(c.startswith(("systemd-sysext", "depmod")) for c in calls))
+
+    def test_builtin_subject_mode(self):
+        self.with_builtin()
+        result, calls = self.run_apply("card")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("modprobe -- newwifi", calls)
+
+    def test_builtin_disabled_subject_fails(self):
+        self.with_builtin()
+        (self.root / "data/extensions/disabled").mkdir()
+        (self.root / "data/extensions/disabled/card").touch()
+        result, _ = self.run_apply("card")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no enabled image named 'card'", result.stderr)
+
+    def test_builtin_any_listed_pci_matches(self):
+        self.with_builtin(conf="version 1.0\npci 1234:5678\npci 8086:272B\n")
+        result, calls = self.run_apply("")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("modprobe -- newwifi", calls)
+
+    def test_builtin_malformed_sidecar_is_ignored(self):
+        for conf in ("pci nothex\n", "pci 8086:272b\nreplace x\n", "version 1.0\n",
+                     "version 1 2\npci 8086:272b\n", "version a\nversion b\npci 8086:272b\n",
+                     "version a/b\npci 8086:272b\n", "pci 8086:272b\n" * 33,
+                     "# " + "x" * 4100 + "\npci 8086:272b\n"):
+            with self.subTest(conf=conf[:30]):
+                self.reset_builtin()
+                self.with_builtin(conf=conf)
+                result, _ = self.run_apply("")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("malformed builtin sidecar for card", result.stderr)
+                self.assertEqual(self.linked(), [])
+
+    def test_builtin_sidecar_comments_and_blanks_allowed(self):
+        self.with_builtin(conf="# c\n\nversion 1.0+r~1\n\npci 8086:272b\n")
+        result, calls = self.run_apply("")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("modprobe -- newwifi", calls)
+
+    def test_builtin_half_present_is_ignored(self):
+        for kwargs in ({"raw": False}, {"conf": None}):
+            with self.subTest(**kwargs):
+                self.reset_builtin()
+                self.with_builtin(**kwargs)
+                result, _ = self.run_apply("")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.linked(), [])
+
+    def test_builtin_without_card_is_not_linked_beside_other_addons(self):
+        self.with_builtin()
+        (self.root / "data/extensions/enabled/test-kernel/other.raw").touch()
+        (self.root / "sys/bus/pci/devices/card/device").write_text("0x1234\n")
+        self.run_apply("")
+        self.assertEqual(self.linked(), ["other.raw"])
+
+    def test_builtin_disabled_at_runtime_is_unlinked_and_unmerged(self):
+        self.with_builtin()
+        bundled = self.root / "opt/wendyos/builtin-drivers/card.raw"
+        (self.root / "run/extensions/card.raw").symlink_to(bundled)
+        (self.root / "data/extensions/disabled").mkdir()
+        (self.root / "data/extensions/disabled/card").touch()
+        result, calls = self.run_apply("")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.linked(), [])
+        self.assertTrue(any(c.startswith("systemd-sysext") and "unmerge" in c for c in calls))
 
 
 if __name__ == "__main__":
