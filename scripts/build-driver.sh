@@ -65,10 +65,6 @@ TC_BIN="$DEVKIT/$TC_BINDIR"
 [ -n "$KVER" ] || err "devkit.json has no kernel_version — rebuild the devkit"
 [ -x "$TC_BIN/${CROSS}gcc" ] || err "no cross gcc at $TC_BIN/${CROSS}gcc"
 
-# Prefer the devkit's own binutils, so the runner needs no host strings.
-STRINGS="$TC_BIN/${CROSS}strings"
-[ -x "$STRINGS" ] || STRINGS=$(command -v strings) || err "no strings tool available"
-
 # Without setup.sh the toolchain fails with a bare "No such file or directory" naming the
 # binary rather than the missing loader.
 [ -f "$DEVKIT/env.sh" ] || err "devkit not initialised — run $DEVKIT/setup.sh first"
@@ -114,29 +110,7 @@ fi
 
 # Out-of-tree modules break on internal API changes, so patches are gated on kernel
 # version. An unparseable constraint is an error, not a silently skipped patch.
-PATCHES=$(python3 - "$MANIFEST" "$KVER" <<'PY'
-import json, re, sys
-manifest, kver = sys.argv[1], sys.argv[2]
-
-def parts(s):
-    return tuple(int(x) for x in re.findall(r"\d+", s)[:3])
-
-def applies(spec):
-    if not spec:
-        return True
-    m = re.match(r"^\s*(>=|<=|>|<|==)?\s*([0-9.]+)\s*$", spec)
-    if not m:
-        sys.exit("unparseable kernel constraint: %r" % spec)
-    op, want = m.group(1) or "==", parts(m.group(2))
-    have = parts(kver)[: len(want)]
-    return {">=": have >= want, "<=": have <= want, ">": have > want,
-            "<": have < want, "==": have == want}[op]
-
-for entry in json.load(open(manifest)).get("patches", []):
-    if applies(entry.get("kernel")):
-        print(entry["file"])
-PY
-)
+PATCHES=$(python3 "$SCRIPTDIR/driver_inputs.py" patches "$MANIFEST" "$KVER")
 # Read line by line: unquoted expansion would split a filename containing a space into
 # two nonexistent patches and glob-expand any wildcard in it.
 while IFS= read -r p; do
@@ -188,23 +162,8 @@ mapfile -t KOS < <(find "$SRCDIR" -name '*.ko' -print)
 # WENDYOS_FIRMWARE_MIRROR overrides the mirror tried before upstream; empty disables it.
 # The manifest pins both immutable URLs and hashes; pack-sysext consumes this staged tree
 # beside modules/. A malicious path must not escape the image's firmware directory.
-FIRMWARE=$(python3 - "$MANIFEST" <<'PY'
-import json, pathlib, re, sys
-for entry in json.load(open(sys.argv[1])).get("firmware", []):
-    url, digest, path = (entry.get(k, "") for k in ("url", "sha256", "path"))
-    if any(not isinstance(value, str) or any(ord(c) < 32 or ord(c) == 127 for c in value)
-           for value in (url, digest, path)):
-        sys.exit("firmware fields must be strings without control characters")
-    p = pathlib.PurePosixPath(path)
-    if not url.startswith("https://"):
-        sys.exit("firmware URL must use https: %r" % url)
-    if not re.fullmatch(r"[0-9a-f]{64}", digest):
-        sys.exit("firmware sha256 must be 64 lowercase hex characters: %r" % digest)
-    if not p.parts or p.is_absolute() or ".." in p.parts or path != p.as_posix():
-        sys.exit("unsafe firmware path: %r" % path)
-    print("%s\t%s\t%s" % (url, digest, path))
-PY
-) || err "invalid firmware entries in $MANIFEST"
+FIRMWARE=$(python3 "$SCRIPTDIR/driver_inputs.py" firmware "$MANIFEST") \
+    || err "invalid firmware entries in $MANIFEST"
 
 # Upstream hosts refuse connections from some CI runners, so a digest-addressed copy is
 # tried first. The pinned hash is the only trust anchor: a wrong mirror object is skipped.
@@ -249,16 +208,11 @@ if [ -n "$FIRMWARE" ]; then
 fi
 
 # insmod rejects a vermagic that does not match the devkit's uname -r, so catch it here
-# rather than on a device. `|| true`: head's early exit SIGPIPEs strings, which pipefail
-# would otherwise turn into a fatal error on a valid module.
-VERMAGIC=$("$STRINGS" "${KOS[0]}" | sed -n 's/^vermagic=//p' | head -1 || true)
-case "$VERMAGIC" in
-    # Without modversions the Module.symvers CRCs are absent and insmod rejects the module.
-    "$KVER "*modversions*) echo "vermagic: $VERMAGIC" ;;
-    "$KVER "*) err "module built without modversions; check Module.symvers in the devkit" ;;
-    "")        err "no vermagic in $(basename "${KOS[0]}") — the module would not load" ;;
-    *)         err "vermagic mismatch: module says '$VERMAGIC', devkit says '$KVER'" ;;
-esac
+# rather than on a device.
+if ! VERMAGIC=$(python3 "$SCRIPTDIR/driver_inputs.py" vermagic "${KOS[0]}" "$KVER" 2>&1); then
+    err "$VERMAGIC"
+fi
+echo "vermagic: $VERMAGIC"
 
 # --- sign ---------------------------------------------------------------------------
 # Signing while enforcement is off keeps enabling MODULE_SIG_FORCE later a kernel-config

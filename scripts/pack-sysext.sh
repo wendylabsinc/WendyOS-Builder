@@ -72,8 +72,11 @@ if [ -n "$DEVICE" ]; then
 fi
 
 # The shipped mksquashfs stays executable but cannot run until setup.sh rewrites its ELF
-# interpreter, and then fails naming the binary rather than the missing loader.
-[ -f "$DEVKIT/env.sh" ] || err "devkit not initialised — run $DEVKIT/setup.sh first"
+# interpreter, and then fails naming the binary rather than the missing loader. A bare
+# devkit manifest (no hosttools/) packs with the host's mksquashfs instead.
+if [ -d "$DEVKIT/hosttools" ]; then
+    [ -f "$DEVKIT/env.sh" ] || err "devkit not initialised — run $DEVKIT/setup.sh first"
+fi
 
 MKSQUASHFS="$DEVKIT/hosttools/mksquashfs"
 [ -x "$MKSQUASHFS" ] || MKSQUASHFS=$(command -v mksquashfs) || err "no mksquashfs"
