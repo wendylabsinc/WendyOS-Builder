@@ -7,9 +7,11 @@ Keep the initial unknown value until the scanning state returns to idle.
 
 Upstream-Status: Pending
 ---
+diff --git a/src/core/devices/wifi/nm-device-wifi.c b/src/core/devices/wifi/nm-device-wifi.c
+index 9f4439510a..9391aea245 100644
 --- a/src/core/devices/wifi/nm-device-wifi.c
 +++ b/src/core/devices/wifi/nm-device-wifi.c
-@@ -466,7 +466,7 @@ _scan_notify_is_scanning(NMDeviceWifi *self)
+@@ -467,7 +467,7 @@ _scan_notify_is_scanning(NMDeviceWifi *self)
  
      priv->scan_is_scanning = scanning;
  

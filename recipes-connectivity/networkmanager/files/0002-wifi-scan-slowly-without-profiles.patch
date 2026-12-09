@@ -1,0 +1,127 @@
+Subject: [PATCH] wifi: scan slowly on devices without Wi-Fi profiles
+
+With no usable client profile there is nothing to reconnect to, and the
+fast periodic scans take airtime from a shared radio. Skip the fast ramp
+and scan every 120 s instead: that keeps the supplicant's 180 s scan cache
+filled for network pickers that do not request a scan. The first usable
+client profile restarts the fast scans.
+
+Upstream-Status: Inappropriate [WendyOS scan policy]
+---
+diff --git a/src/core/devices/wifi/nm-device-wifi.c b/src/core/devices/wifi/nm-device-wifi.c
+index b836c1e82b..9f4439510a 100644
+--- a/src/core/devices/wifi/nm-device-wifi.c
++++ b/src/core/devices/wifi/nm-device-wifi.c
+@@ -127,6 +127,7 @@ typedef struct {
+     guint32 rate;
+ 
+     guint8 scan_periodic_interval_sec;
++    bool   scan_no_profile : 1;
+ 
+     bool enabled : 1; /* rfkilled or not */
+     bool scan_is_scanning : 1;
+@@ -499,6 +500,30 @@ _scan_notify_is_scanning(NMDeviceWifi *self)
+     return TRUE;
+ }
+ 
++static gboolean
++has_wifi_profile(NMDeviceWifi *self)
++{
++    NMSettingsConnection *const *profiles;
++
++    profiles = nm_settings_get_connections(nm_device_get_settings(NM_DEVICE(self)), NULL);
++    for (guint i = 0; profiles[i]; i++) {
++        NMConnection      *connection = nm_settings_connection_get_connection(profiles[i]);
++        NMSettingWireless *s_wifi     = nm_connection_get_setting_wireless(connection);
++        const char        *mode;
++
++        if (!s_wifi)
++            continue;
++        /* Only a client profile this device may use is a reconnection target */
++        mode = nm_setting_wireless_get_mode(s_wifi);
++        if (mode && !nm_streq(mode, NM_SETTING_WIRELESS_MODE_INFRA))
++            continue;
++        if (!nm_device_check_connection_compatible(NM_DEVICE(self), connection, TRUE, NULL))
++            continue;
++        return TRUE;
++    }
++    return FALSE;
++}
++
+ static gboolean
+ _scan_notify_allowed(NMDeviceWifi *self, NMTernary do_kickoff)
+ {
+@@ -1857,10 +1882,23 @@ _scan_kickoff(NMDeviceWifi *self)
+             return;
+         }
+ 
+-        priv->scan_periodic_interval_sec =
+-            NM_CLAMP(((int) priv->scan_periodic_interval_sec) * 3 / 2,
+-                     SCAN_INTERVAL_SEC_MIN,
+-                     SCAN_INTERVAL_SEC_MAX);
++        /* Without a profile nothing needs a quick reconnect, and scans take
++         * airtime from a shared radio. Skip the fast ramp, but keep the
++         * supplicant's cache (which expires after 180 s) for network pickers. */
++        if (!has_wifi_profile(self)) {
++            priv->scan_no_profile            = TRUE;
++            priv->scan_periodic_interval_sec = SCAN_INTERVAL_SEC_MAX;
++        } else {
++            /* A profile can become usable without a settings signal */
++            if (priv->scan_no_profile) {
++                priv->scan_no_profile            = FALSE;
++                priv->scan_periodic_interval_sec = 0;
++            }
++            priv->scan_periodic_interval_sec =
++                NM_CLAMP(((int) priv->scan_periodic_interval_sec) * 3 / 2,
++                         SCAN_INTERVAL_SEC_MIN,
++                         SCAN_INTERVAL_SEC_MAX);
++        }
+         priv->scan_periodic_next_msec = now_msec + 1000 * priv->scan_periodic_interval_sec;
+     }
+ 
+@@ -3918,13 +3956,45 @@ nm_device_wifi_init(NMDeviceWifi *self)
+     priv->wowlan_restore                    = _NM_SETTING_WIRELESS_WAKE_ON_WLAN_IGNORE;
+ }
+ 
++static void
++wifi_profile_changed(NMSettings *settings, NMSettingsConnection *profile, NMDeviceWifi *self)
++{
++    NMDeviceWifiPrivate *priv = NM_DEVICE_WIFI_GET_PRIVATE(self);
++
++    /* The first usable profile restarts the fast scans that find it */
++    if (priv->scan_no_profile && has_wifi_profile(self)) {
++        priv->scan_no_profile            = FALSE;
++        priv->scan_periodic_next_msec    = 0;
++        priv->scan_periodic_interval_sec = 0;
++        nm_clear_g_source_inst(&priv->scan_kickoff_timeout_source);
++        _scan_kickoff(self);
++    }
++}
++
++static void
++wifi_profile_updated(NMSettings *settings, NMSettingsConnection *profile,
++                     guint update_reason, NMDeviceWifi *self)
++{
++    wifi_profile_changed(settings, profile, self);
++}
++
+ static void
+ constructed(GObject *object)
+ {
+     NMDeviceWifi        *self = NM_DEVICE_WIFI(object);
+     NMDeviceWifiPrivate *priv = NM_DEVICE_WIFI_GET_PRIVATE(self);
+ 
++    NMSettings *settings;
++
+     G_OBJECT_CLASS(nm_device_wifi_parent_class)->constructed(object);
++    settings = nm_device_get_settings(NM_DEVICE(self));
++
++    g_signal_connect_object(settings, NM_SETTINGS_SIGNAL_CONNECTION_ADDED,
++                            G_CALLBACK(wifi_profile_changed), self, 0);
++    g_signal_connect_object(settings, NM_SETTINGS_SIGNAL_CONNECTION_REMOVED,
++                            G_CALLBACK(wifi_profile_changed), self, 0);
++    g_signal_connect_object(settings, NM_SETTINGS_SIGNAL_CONNECTION_UPDATED,
++                            G_CALLBACK(wifi_profile_updated), self, 0);
+ 
+     if (priv->capabilities & _NM_WIFI_DEVICE_CAP_AP)
+         _LOGI(LOGD_PLATFORM | LOGD_WIFI, "driver supports Access Point (AP) mode");
