@@ -46,7 +46,11 @@ and their dependencies without replacing cfg80211/mac80211. Its Wi-Fi firmware
 and PNVM are fetched and hash-checked from the manifest's pinned linux-firmware
 commit. IQ8 ships and loads c106. IQ9 ships c107 and c106, and the driver loads
 c107; c106 is used only if c107 is missing or fails to parse, not after a
-firmware crash. The shared BE200/BE202 Bluetooth firmware pair,
+firmware crash. Known issue: on IQ9, c107 asserted twice (0x4100,
+`ADVANCED_SYSASSERT`) during live Wi-Fi Aware schedule changes. The driver
+restarted the firmware in about 1.2 s, which drops the data paths until they
+form again. The cause is open; the iwlwifi error table and devcoredump from
+such an assert are needed to report it to Intel. The shared BE200/BE202 Bluetooth firmware pair,
 `intel/ibt-0291-0291.sfi` and `.ddc`, comes from the image's pinned recipe.
 The package omits AX210/AX211 firmware and makes no support claim for those cards.
 The broad Intel firmware bundles stay out of the base OS.
