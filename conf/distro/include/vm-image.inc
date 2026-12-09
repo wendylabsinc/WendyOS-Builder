@@ -26,9 +26,10 @@
 # requires this same file, so requiring it here too is idempotent.
 require conf/distro/include/wendyos-rootfs-size.inc
 
-# kernel-image puts /boot/${KERNEL_IMAGETYPE} (bzImage on x86_64, Image on arm64)
-# INSIDE the rootfs so GRUB can load the kernel from the selected A/B slot's own
-# /boot (vm-grubAB-x64.cfg / vm-grubAB-aa64.cfg),
+# kernel-image puts the link /boot/${KERNEL_IMAGETYPE} (bzImage on x86_64, Image
+# on arm64) INSIDE the rootfs, and install_bundled_kernel in wendyos-image.bb adds
+# the kernel file it points to, so GRUB can load the kernel from the selected A/B
+# slot's own /boot (vm-grubAB-x64.cfg / vm-grubAB-aa64.cfg),
 # keeping each slot self-contained. The ESP carries only GRUB + grubenv
 # (install-kernel-into-boot-dir=false in the wks), never the kernel.
 # grub-editenv edits the A/B grubenv (EFI/BOOT/grubenv) from Linux — needed by the
