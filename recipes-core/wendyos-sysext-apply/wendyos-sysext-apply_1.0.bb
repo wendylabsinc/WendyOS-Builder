@@ -11,6 +11,7 @@ inherit systemd
 SRC_URI = " \
     file://wendyos-sysext-apply.sh \
     file://wendyos-sysext-apply.service \
+    file://wendyos-sysext-apply-late@.service \
 "
 S = "${UNPACKDIR}"
 
@@ -22,11 +23,14 @@ do_install() {
         ${D}${sbindir}/wendyos-sysext-apply.sh
     install -D -m 0644 ${UNPACKDIR}/wendyos-sysext-apply.service \
         ${D}${systemd_system_unitdir}/wendyos-sysext-apply.service
+    install -D -m 0644 ${UNPACKDIR}/wendyos-sysext-apply-late@.service \
+        ${D}${systemd_system_unitdir}/wendyos-sysext-apply-late@.service
 }
 
 FILES:${PN} += " \
     ${sbindir}/wendyos-sysext-apply.sh \
     ${systemd_system_unitdir}/wendyos-sysext-apply.service \
+    ${systemd_system_unitdir}/wendyos-sysext-apply-late@.service \
 "
 
 # systemd-sysext comes from systemd's sysext PACKAGECONFIG; depmod/modprobe from kmod.

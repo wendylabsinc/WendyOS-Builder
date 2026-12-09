@@ -1,0 +1,11 @@
+[Unit]
+Description=WendyOS: activate driver add-on %i for a late PCI device
+RequiresMountsFor=/data
+After=wendyos-sysext-apply.service
+Before=wendyos-agent.service
+
+[Service]
+Type=oneshot
+# The flock can queue behind an agent-driven apply, which has its own long budget.
+TimeoutStartSec=300s
+ExecStart=/usr/sbin/wendyos-sysext-apply.sh --late %i
