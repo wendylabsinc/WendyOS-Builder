@@ -92,6 +92,7 @@ python3 wpa-supplicant/wendyos-nan-lifecycle.test.py -v
 shellcheck wpa-supplicant/wendyos-nan wpa-supplicant/*.test.sh
 # After applying the recipe's patches to the pinned source:
 python3 wpa-supplicant/wendyos-nan-parent.test.py /path/to/wpa_supplicant-2.12
+python3 wpa-supplicant/wendyos-nan-sched.test.py /path/to/wpa_supplicant-2.12
 ```
 
 The Linux lifecycle fixtures cover concurrent callers, control-query failures,
@@ -100,6 +101,9 @@ preservation of unrelated P2P devices. The C fixture compiles the actual patched
 interface-control functions with two driver stubs to check parent selection,
 removal/rollback on the correct radio, context lifetime during recursive child
 removal, and preservation of other-radio Wi-Fi Direct groups during NAN teardown.
+The schedule fixture compiles the actual schedule-map functions, under
+AddressSanitizer when available, to check when a schedule reaches the driver:
+unchanged schedules, `keep_active`, CDW flags, failed deferred updates and NAN stop.
 These fixtures do not exercise firmware, actual NDP traffic or
 complete image builds; those require separate target and hardware checks.
 
@@ -134,6 +138,10 @@ neighbours. Patches 0007-0014 change the open (unsecured) setup as follows:
   intervals.
 - Frames with an all-zero transmitter address are dropped before they can
   create or change a peer.
+- Setting the schedule that is already active does not reprogram the radio,
+  so repeating it while a data path is up causes no live schedule change.
+  `schedule-default` passes `keep_active`, so it sets the default only when
+  no schedule is running and leaves a shared radio's schedule alone.
 
 The module suite covers frames lost before and after delivery (lost ACKs),
 late Request copies (also after a crossed request), crossed requests, setup
