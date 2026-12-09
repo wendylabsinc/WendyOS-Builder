@@ -1,113 +1,88 @@
-Subject: [PATCH] wifi: iwlwifi: mld: program NAN rates from narrow to wide
+Subject: [PATCH] wifi: iwlwifi: mld: send NAN rates narrow to wide
+ (workaround)
 
-Order rate programming for the PHYs of a NAN peer by width. Keep
-the configured capabilities of every negotiated channel. This is
-an experimental change to isolate the initial firmware rate selection
-on a dual-band schedule.
+This is a workaround. Its cause is not known.
 
-Upstream-Status: Pending
+A NAN data peer gets one TLC command per NAN PHY, sent in FW link ID
+order. Which band holds the lower link ID depends on the order the
+links were added. On IQ9 with a BE202, a 38 s run with the stock order
+averaged 13.47 Mbit/s. Sending the 20 MHz PHY before the 80 MHz PHY at
+authorization gave 175.18 Mbit/s, with 99.12% of the payload received
+on 5220 MHz, 80 MHz, two streams. Only the order changed; each command
+carried the same settings.
+
+What the code shows:
+- Each command pairs a PHY ID with the bandwidth computed for that PHY
+  only. The 2.4 GHz PHY never gets 80 MHz settings from the driver.
+- The TLC API (version 6) adds the PHY ID so that the firmware can keep
+  one rate context per station and PHY (upstream 5f05d2018005 and
+  c4286559de5a say so). If the firmware does that, the order should not
+  matter.
+- The TLC notification carries no PHY ID. The driver keeps one A-MSDU
+  limit and one last rate per station, so the PHY whose notification
+  arrives last sets the A-MSDU size for all PHYs.
+
+What is not known: whether the firmware applies the last TLC command to
+the whole station, and whether the A-MSDU limit alone explains the gap.
+
+To confirm, revert this patch, enable iwlwifi device tracing (command
+0x50f, notification 0x5f7) and capture both NAN channels from a third
+radio. 80 MHz HE frames on 5 GHz without the A-MSDU bit point to the
+notification. 20 MHz or legacy rates on 5 GHz, or the data moving to
+2.4 GHz, point to the firmware. Drop this patch when the cause is fixed.
+
+Upstream-Status: Inappropriate [workaround, cause not known]
 ---
+ drivers/net/wireless/intel/iwlwifi/mld/tlc.c | 38 ++++++++++++--------
+ 1 file changed, 23 insertions(+), 15 deletions(-)
+
 diff --git a/drivers/net/wireless/intel/iwlwifi/mld/tlc.c b/drivers/net/wireless/intel/iwlwifi/mld/tlc.c
+index 6b47db37cd83..d067243e7c92 100644
 --- a/drivers/net/wireless/intel/iwlwifi/mld/tlc.c
 +++ b/drivers/net/wireless/intel/iwlwifi/mld/tlc.c
-@@ -640,10 +640,17 @@
- 				   struct ieee80211_link_sta *link_sta,
- 				   int fw_sta_id)
+@@ -744,22 +744,30 @@ static int iwl_mld_send_tlc_nan(struct iwl_mld *mld,
  {
-+	struct nan_tlc_config {
-+		struct ieee80211_chanctx_conf *ctx;
-+		enum ieee80211_sta_rx_bandwidth bandwidth;
-+		u8 rx_nss;
-+	};
- 	struct ieee80211_nan_peer_sched *sched;
- 	struct iwl_mld_nan_link *nan_link;
- 	struct ieee80211_sta *nmi, *iter;
- 	struct iwl_mld_vif *nan_mld_vif;
-+	struct nan_tlc_config config[ARRAY_SIZE(nan_mld_vif->nan.links)];
-+	unsigned int count = 0;
- 	u32 fw_sta_mask;
+ 	int ret = 0;
  
- 	nmi = wiphy_dereference(mld->wiphy, link_sta->sta->nmi);
-@@ -670,50 +677,62 @@
- 	nan_mld_vif = iwl_mld_vif_from_mac80211(mld->nan_device_vif);
- 
- 	for_each_mld_nan_valid_link(nan_mld_vif, nan_link) {
--		struct ieee80211_chanctx_conf *chan_ctx;
--		struct iwl_mld_tlc_sta_capa capa = {};
-+		struct nan_tlc_config next = {
-+			.ctx = nan_link->chanctx,
-+			.rx_nss = 2, /* Maximum supported */
-+		};
- 		struct cfg80211_chan_def *chandef;
- 		bool common_channel = false;
+-	for (int i = 0; i < ARRAY_SIZE(tlc->phys); i++) {
+-		const struct iwl_mld_nan_tlc_phy *phy = &tlc->phys[i];
+-		struct iwl_mld_tlc_sta_capa capa = {
+-			.smps_mode = IEEE80211_SMPS_OFF, /* always off */
+-			.rx_nss = phy->rx_nss,
+-			.bandwidth = phy->bandwidth,
+-			.own_he_cap = &mld->wiphy->nan_capa.phy.he,
+-			/* no EHT/UHR for NAN */
+-		};
 -
--		chan_ctx = nan_link->chanctx;
--		if (!chan_ctx)
-+		unsigned int i;
+-		if (!phy->chan_ctx)
+-			continue;
++	/*
++	 * Workaround: send narrower PHYs first. Sending the 80 MHz PHY last
++	 * took a peer from 13 to 175 Mbit/s; the cause is not known yet.
++	 */
++	for (int bw = IEEE80211_STA_RX_BW_20; bw <= IEEE80211_STA_RX_BW_MAX;
++	     bw++) {
++		for (int i = 0; i < ARRAY_SIZE(tlc->phys); i++) {
++			const struct iwl_mld_nan_tlc_phy *phy = &tlc->phys[i];
++			struct iwl_mld_tlc_sta_capa capa = {
++				.smps_mode = IEEE80211_SMPS_OFF, /* always off */
++				.rx_nss = phy->rx_nss,
++				.bandwidth = phy->bandwidth,
++				.own_he_cap = &mld->wiphy->nan_capa.phy.he,
++				/* no EHT/UHR for NAN */
++			};
 +
-+		if (!next.ctx)
- 			continue;
++			if (!phy->chan_ctx || phy->bandwidth != bw)
++				continue;
  
--		chandef = iwl_mld_get_chandef_from_chanctx(mld, chan_ctx);
--
--		capa.smps_mode = IEEE80211_SMPS_OFF; /* always off */
--
--		capa.rx_nss = 2; /* maximum we support */
--		capa.bandwidth = ieee80211_chan_width_to_rx_bw(chandef->width);
-+		chandef = iwl_mld_get_chandef_from_chanctx(mld, next.ctx);
-+		next.bandwidth = ieee80211_chan_width_to_rx_bw(chandef->width);
- 
- 		for (int j = 0; j < (sched ? sched->n_channels : 0); j++) {
- 			enum ieee80211_sta_rx_bandwidth rx_bw;
- 			enum nl80211_chan_width width;
- 			int chains;
- 
--			if (sched->channels[j].chanctx_conf != chan_ctx)
-+			if (sched->channels[j].chanctx_conf != next.ctx)
- 				continue;
- 
- 			common_channel = true;
- 
- 			width = sched->channels[j].chanreq.oper.width;
- 			rx_bw = ieee80211_chan_width_to_rx_bw(width);
--			capa.bandwidth = min(capa.bandwidth, rx_bw);
-+			next.bandwidth = min(next.bandwidth, rx_bw);
- 
- 			chains = sched->channels[j].needed_rx_chains;
--			capa.rx_nss = min(capa.rx_nss, chains);
-+			next.rx_nss = min(next.rx_nss, chains);
- 		}
- 
- 		/* Apply minimum parameters if there is no common channel */
- 		if (!common_channel) {
--			capa.bandwidth = IEEE80211_STA_RX_BW_20;
--			capa.rx_nss = 1;
-+			next.bandwidth = IEEE80211_STA_RX_BW_20;
-+			next.rx_nss = 1;
- 		}
- 
--		capa.own_he_cap = &mld->wiphy->nan_capa.phy.he;
--		/* no EHT/UHR for NAN */
--
--		_iwl_mld_config_tlc_link(mld, vif, chan_ctx, fw_sta_mask,
-+		/* Program narrower contexts before wider ones for this station. */
-+		for (i = count; i > 0 &&
-+		     config[i - 1].bandwidth > next.bandwidth; i--)
-+			config[i] = config[i - 1];
-+		config[i] = next;
-+		count++;
-+	}
-+
-+	for (unsigned int i = 0; i < count; i++) {
-+		struct iwl_mld_tlc_sta_capa capa = {
-+			.smps_mode = IEEE80211_SMPS_OFF,
-+			.rx_nss = config[i].rx_nss,
-+			.bandwidth = config[i].bandwidth,
-+			.own_he_cap = &mld->wiphy->nan_capa.phy.he,
-+		};
-+
-+		/* No EHT/UHR for NAN. */
-+		_iwl_mld_config_tlc_link(mld, vif, config[i].ctx, fw_sta_mask,
- 					 link_sta, &capa);
+-		if (_iwl_mld_config_tlc_link(mld, vif, phy->chan_ctx,
+-					     tlc->sta_mask, link_sta, &capa))
+-			ret = -EIO;
++			if (_iwl_mld_config_tlc_link(mld, vif, phy->chan_ctx,
++						     tlc->sta_mask, link_sta,
++						     &capa))
++				ret = -EIO;
++		}
  	}
- }
+ 
+ 	return ret;

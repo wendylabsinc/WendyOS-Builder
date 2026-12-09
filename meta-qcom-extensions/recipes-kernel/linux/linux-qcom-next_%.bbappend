@@ -49,12 +49,18 @@ SRC_URI:append:qcom-wendyos = " file://usb-peripherals.cfg"
 SRC_URI:append:iq-8275-evk-wendyos = " file://intel-be200.cfg file://0006-iwlwifi-mld-advertise-secure-nan.patch file://0007-iwlwifi-mld-update-nan-cluster.patch"
 SRC_URI:append:iq-9075-evk-wendyos = " file://intel-be200.cfg file://0006-iwlwifi-mld-advertise-secure-nan.patch file://0007-iwlwifi-mld-update-nan-cluster.patch"
 
-# Attach NAN peer stations to newly active links before configuring rate
-# control, and clear NAN group keys before removing their stations.
+# NAN on the BE202, which both EVKs use: attach peer stations to newly active
+# links before configuring rate control, clear NAN group keys before removing
+# their stations, install a peer's schedule before its rates, and resend rates
+# only when their inputs change.
 SRC_URI:append:iq-8275-evk-wendyos = " file://0010-iwlwifi-mld-configure-tlc-after-nan-station-attach.patch file://0011-iwlwifi-mld-remove-nan-keys-before-stations.patch"
 SRC_URI:append:iq-9075-evk-wendyos = " file://0010-iwlwifi-mld-configure-tlc-after-nan-station-attach.patch file://0011-iwlwifi-mld-remove-nan-keys-before-stations.patch"
+SRC_URI:append:iq-8275-evk-wendyos = " file://0012-iwlwifi-mld-set-nan-peer-schedule-before-tlc.patch file://0013-wifi-preserve-nan-peer-rates-on-slot-updates.patch"
 SRC_URI:append:iq-9075-evk-wendyos = " file://0012-iwlwifi-mld-set-nan-peer-schedule-before-tlc.patch file://0013-wifi-preserve-nan-peer-rates-on-slot-updates.patch"
+# IQ9 only: a workaround whose cause is unknown, measured only on IQ9.
 SRC_URI:append:iq-9075-evk-wendyos = " file://0014-iwlwifi-mld-order-NAN-TLC-by-width.patch"
+# A NAN link has no BSS channel: size its A-MSDUs without warning on each update.
+SRC_URI:append:iq-8275-evk-wendyos = " file://0015-iwlwifi-mld-size-NAN-aggregates-for-scheduled-PHYs.patch"
 SRC_URI:append:iq-9075-evk-wendyos = " file://0015-iwlwifi-mld-size-NAN-aggregates-for-scheduled-PHYs.patch"
 
 # IQ8's M.2 Bluetooth USB path needs the internal hub selected and enabled;

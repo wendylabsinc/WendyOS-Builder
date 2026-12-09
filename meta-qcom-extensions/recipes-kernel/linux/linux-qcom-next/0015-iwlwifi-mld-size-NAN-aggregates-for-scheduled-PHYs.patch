@@ -1,46 +1,45 @@
-Subject: [PATCH] wifi: iwlwifi: mld: size NAN aggregates for scheduled PHYs
+From c4286559de5af81ada13d948e3cdc567f764b255 Mon Sep 17 00:00:00 2001
+From: Miri Korenblit <miriam.rachel.korenblit@intel.com>
+Date: Mon, 21 Sep 2026 23:41:15 +0300
+Subject: [PATCH] wifi: iwlwifi: mld: don't use bss_conf in NAN
 
-NAN data interfaces have no BSS operating channel. An A-MSDU
-notification for a NAN peer therefore triggers the fallback WARN_ON
-in the single-link BSS path even when the NAN data path is healthy.
-Use the existing multi-PHY FIFO limit for NAN data. On CDB devices
-it allows the aggregate on either LMAC, and on single-LMAC devices
-it uses the only available FIFO.
+When we receive the TLC notif, we try to fetch the band from the vif
+link. However, in NAN we don't have the bss_conf (link_conf[0] is
+technically pointing to vif::bss_conf, but it doesn't point to a
+channel).
 
-Upstream-Status: Pending
+For now we don't have a way to fetch the channel used by this TLC
+instance (a NAN station can have multiple), but in the future we will
+have a TLC object in the driver and then we will have a phy id in it.
+
+For now, just take either the minimum between both lmacs or the only
+existing one.
+
+Reviewed-by: Johannes Berg <johannes.berg@intel.com>
+Link: https://patch.msgid.link/20260921233730.18fefde9f26d.I8bc0c16de230f3bd45b80101db0936f1e4aea516@changeid
+Signed-off-by: Miri Korenblit <miriam.rachel.korenblit@intel.com>
+Upstream-Status: Backport [https://github.com/torvalds/linux/commit/c4286559de5af81ada13d948e3cdc567f764b255]
 ---
+ drivers/net/wireless/intel/iwlwifi/mld/tlc.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
 diff --git a/drivers/net/wireless/intel/iwlwifi/mld/tlc.c b/drivers/net/wireless/intel/iwlwifi/mld/tlc.c
+index b6c2fa3664cb..1f5994f8be26 100644
 --- a/drivers/net/wireless/intel/iwlwifi/mld/tlc.c
 +++ b/drivers/net/wireless/intel/iwlwifi/mld/tlc.c
-@@ -824,8 +824,12 @@
+@@ -824,8 +824,13 @@ iwl_mld_get_amsdu_size_of_tid(struct iwl_mld *mld,
  
  	txf = iwl_mld_mac80211_ac_to_fw_tx_fifo(ac);
  
 -	/* Only one link: take the lmac according to the band */
 -	if (hweight16(sta->valid_links) <= 1) {
 +	/*
-+	 * NAN data shares the discovery interface's scheduled PHYs and its
-+	 * own link_conf has no operating channel.
++	 * Only one link: take the lmac according to the band
++	 * In NAN, we don't have a link_conf.
++	 * TODO: once we have a TLC object, we can know better the band.
 +	 */
-+	if (vif->type != NL80211_IFTYPE_NAN_DATA &&
-+	    hweight16(sta->valid_links) <= 1) {
++	if (hweight16(sta->valid_links) <= 1 &&
++	    vif->type != NL80211_IFTYPE_NAN_DATA) {
  		enum nl80211_band band;
  		struct ieee80211_bss_conf *link =
  			wiphy_dereference(mld->wiphy,
-@@ -837,14 +841,14 @@
- 			band = link->chanreq.oper.chan->band;
- 		lmac = iwl_mld_get_lmac_id(mld, band);
- 
--	/* More than one link but with 2 lmacs: take the minimum */
-+	/* Multiple PHYs may transmit on either LMAC: take the minimum. */
- 	} else if (fw_has_capa(&mld->fw->ucode_capa,
- 			       IWL_UCODE_TLV_CAPA_CDB_SUPPORT)) {
- 		lmac = IWL_LMAC_5G_INDEX;
- 		result = min_t(unsigned int, result,
- 			       mld->fwrt.smem_cfg.lmac[lmac].txfifo_size[txf] - 256);
- 		lmac = IWL_LMAC_24G_INDEX;
--	/* More than one link but only one lmac */
-+	/* The device has only one LMAC. */
- 	} else {
- 		lmac = IWL_LMAC_24G_INDEX;
- 	}

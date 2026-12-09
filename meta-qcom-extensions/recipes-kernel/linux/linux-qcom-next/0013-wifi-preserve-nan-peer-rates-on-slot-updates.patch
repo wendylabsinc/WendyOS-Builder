@@ -1,94 +1,445 @@
-Subject: [PATCH] wifi: preserve NAN peer rates on slot-only updates
+Subject: [PATCH] wifi: iwlwifi: mld: resend NAN peer rates only when their
+ inputs change
 
-NAN peer schedules can update slot timing and sequence numbers without
-changing rate capabilities. Tell the driver when the negotiated channels,
-widths and receive chains are unchanged, so that iwlwifi can update the
-peer schedule without reprogramming the same TLC settings. Keep the full
-configuration path for a new peer, PHY transitions and hardware recovery.
+A NAN peer schedule update often changes only slot timing or the
+sequence ID. Each TLC command restarts the firmware's rate selection,
+so resending the same rates on every update costs throughput.
+
+Keep, for each NAN data peer, the rate inputs last sent: per NAN PHY
+the channel context, the bandwidth and spatial streams, and whether the
+peer schedule uses that channel, plus the stations that share the
+configuration and the authorization state. After a peer schedule
+update, resend only if one of them changed.
+
+The bandwidth is also capped by our own PHY width. Check again after
+our PHY width changes, so a shared channel narrowed by the station
+interface also narrows the NAN peers on it.
+
+Station state changes, rate updates and new NAN links still always
+resend. Recovery starts with an empty record, and so does a failed
+send, so the next update resends. The driver keeps this
+state itself, so mac80211 is not changed.
 
 Upstream-Status: Pending
 ---
+ drivers/net/wireless/intel/iwlwifi/mld/nan.c |   9 +-
+ drivers/net/wireless/intel/iwlwifi/mld/phy.c |   4 +
+ drivers/net/wireless/intel/iwlwifi/mld/sta.h |  30 +++
+ drivers/net/wireless/intel/iwlwifi/mld/tlc.c | 187 ++++++++++++++-----
+ drivers/net/wireless/intel/iwlwifi/mld/tlc.h |   6 +
+ 5 files changed, 182 insertions(+), 54 deletions(-)
+
 diff --git a/drivers/net/wireless/intel/iwlwifi/mld/nan.c b/drivers/net/wireless/intel/iwlwifi/mld/nan.c
+index 26ae6ba912e8..fffc82367f65 100644
 --- a/drivers/net/wireless/intel/iwlwifi/mld/nan.c
 +++ b/drivers/net/wireless/intel/iwlwifi/mld/nan.c
-@@ -1007,7 +1007,7 @@
- 	}
+@@ -952,7 +952,6 @@ int iwl_mld_mac802111_nan_peer_sched_changed(struct ieee80211_hw *hw,
+ 		.len[1] = sched->ulw_size,
+ 		.dataflags[1] = IWL_HCMD_DFL_DUP,
+ 	};
+-	struct ieee80211_sta *iter;
+ 	int ret;
  
- 	ret = iwl_mld_send_cmd(mld, &hcmd);
--	if (ret)
-+	if (ret || sched->rate_caps_unchanged)
+ 	for (int i = 0; i < ARRAY_SIZE(sched->maps); i++) {
+@@ -1011,13 +1010,7 @@ int iwl_mld_mac802111_nan_peer_sched_changed(struct ieee80211_hw *hw,
  		return ret;
  
  	/* Program rates after the firmware accepts this peer's schedule. */
-diff --git a/include/net/mac80211.h b/include/net/mac80211.h
---- a/include/net/mac80211.h
-+++ b/include/net/mac80211.h
-@@ -961,6 +961,9 @@
-  * @maps: array of peer schedule maps. Invalid slots have map_id set to
-  *	%CFG80211_NAN_INVALID_MAP_ID.
-  * @n_channels: number of valid channel entries in @channels
-+ * @rate_caps_unchanged: the driver is notified of an updated schedule
-+ *	with the same negotiated rate inputs. Valid only during the update
-+ *	callback. Initial configuration and recovery leave this clear.
-  * @channels: flexible array of negotiated peer channels for this schedule
-  */
- struct ieee80211_nan_peer_sched {
-@@ -971,6 +974,7 @@
- 	u16 ulw_size;
- 	struct ieee80211_nan_peer_map maps[CFG80211_NAN_MAX_PEER_MAPS];
- 	u8 n_channels;
-+	bool rate_caps_unchanged;
- 	struct ieee80211_nan_channel channels[] __counted_by(n_channels);
- };
+-	for_each_station(iter, mld->hw) {
+-		struct iwl_mld_sta *tmp = iwl_mld_sta_from_mac80211(iter);
+-
+-		if (tmp->sta_type == STATION_TYPE_NAN_PEER_NDI &&
+-		    wiphy_dereference(mld->wiphy, iter->nmi) == sta)
+-			iwl_mld_config_tlc(mld, tmp->vif, iter);
+-	}
++	iwl_mld_update_tlc_nan(mld, sta);
  
-diff --git a/net/mac80211/nan.c b/net/mac80211/nan.c
---- a/net/mac80211/nan.c
-+++ b/net/mac80211/nan.c
-@@ -643,6 +643,34 @@
+ 	return 0;
+ }
+diff --git a/drivers/net/wireless/intel/iwlwifi/mld/phy.c b/drivers/net/wireless/intel/iwlwifi/mld/phy.c
+index 59bf088ead84..e26dab661052 100644
+--- a/drivers/net/wireless/intel/iwlwifi/mld/phy.c
++++ b/drivers/net/wireless/intel/iwlwifi/mld/phy.c
+@@ -6,6 +6,7 @@
+ 
+ #include "phy.h"
+ #include "hcmd.h"
++#include "tlc.h"
+ #include "fw/api/phy-ctxt.h"
+ 
+ int iwl_mld_allocate_fw_phy_id(struct iwl_mld *mld)
+@@ -213,4 +214,7 @@ void iwl_mld_update_phy_chandef(struct iwl_mld *mld,
+ 
+ 	phy->chandef = *chandef;
+ 	iwl_mld_phy_fw_action(mld, ctx, FW_CTXT_ACTION_MODIFY);
++
++	/* NAN peer rates are capped by our width on a shared channel. */
++	iwl_mld_update_tlc_nan(mld, NULL);
+ }
+diff --git a/drivers/net/wireless/intel/iwlwifi/mld/sta.h b/drivers/net/wireless/intel/iwlwifi/mld/sta.h
+index 98d693235c66..83955ac00e7d 100644
+--- a/drivers/net/wireless/intel/iwlwifi/mld/sta.h
++++ b/drivers/net/wireless/intel/iwlwifi/mld/sta.h
+@@ -97,6 +97,34 @@ struct iwl_mld_per_q_mpdu_counter {
+ 	unsigned long window_start_time;
+ } ____cacheline_aligned_in_smp;
+ 
++/**
++ * struct iwl_mld_nan_tlc_phy - rate inputs of a NAN data peer on one PHY
++ * @chan_ctx: channel context of the NAN link, %NULL if the link is unused
++ * @bandwidth: bandwidth programmed for the peer
++ * @rx_nss: number of spatial streams programmed for the peer
++ * @common: the peer schedule includes this channel
++ */
++struct iwl_mld_nan_tlc_phy {
++	struct ieee80211_chanctx_conf *chan_ctx;
++	enum ieee80211_sta_rx_bandwidth bandwidth;
++	u8 rx_nss;
++	bool common;
++};
++
++/**
++ * struct iwl_mld_nan_tlc - rate inputs last sent for a NAN data peer
++ * @phys: inputs per NAN link, indexed by FW link ID
++ * @sta_mask: FW stations that share the configuration
++ * @authorized: the station was authorized
++ * @valid: the inputs were sent to the firmware
++ */
++struct iwl_mld_nan_tlc {
++	struct iwl_mld_nan_tlc_phy phys[IWL_FW_MAX_LINKS];
++	u32 sta_mask;
++	bool authorized;
++	bool valid;
++};
++
+ /**
+  * struct iwl_mld_sta - representation of a station in the driver.
+  *
+@@ -125,12 +153,14 @@ struct iwl_mld_per_q_mpdu_counter {
+  * @ptk_pn: Array of pointers to PTK PN data, used to track the Packet Number
+  *	per key index and per queue (TID).
+  * @mpdu_counters: RX/TX MPDUs counters for each queue.
++ * @nan_tlc: NAN rate inputs last sent to the firmware
+  */
+ struct iwl_mld_sta {
+ 	/* Add here fields that need clean up on restart */
+ 	struct_group(zeroed_on_hw_restart,
+ 		enum ieee80211_sta_state sta_state;
+ 		enum iwl_fw_sta_type sta_type;
++		struct iwl_mld_nan_tlc nan_tlc;
+ 	);
+ 	/* And here fields that survive a fw restart */
+ 	struct iwl_mld *mld;
+diff --git a/drivers/net/wireless/intel/iwlwifi/mld/tlc.c b/drivers/net/wireless/intel/iwlwifi/mld/tlc.c
+index b6c2fa3664cb..6b47db37cd83 100644
+--- a/drivers/net/wireless/intel/iwlwifi/mld/tlc.c
++++ b/drivers/net/wireless/intel/iwlwifi/mld/tlc.c
+@@ -467,11 +467,11 @@ iwl_mld_fill_supp_rates(struct iwl_mld *mld,
  	}
  }
  
-+static bool
-+ieee80211_nan_peer_rate_caps_equal(const struct ieee80211_nan_peer_sched *old,
-+				   const struct ieee80211_nan_peer_sched *new)
+-static void iwl_mld_send_tlc_cmd(struct iwl_mld *mld,
+-				 struct ieee80211_vif *vif,
+-				 struct iwl_mld_sta *mld_sta,
+-				 int fw_sta_mask, int phy_id,
+-				 struct iwl_mld_tlc_sta_capa *capa)
++static int iwl_mld_send_tlc_cmd(struct iwl_mld *mld,
++				struct ieee80211_vif *vif,
++				struct iwl_mld_sta *mld_sta,
++				int fw_sta_mask, int phy_id,
++				struct iwl_mld_tlc_sta_capa *capa)
+ {
+ 	struct iwl_tlc_config_cmd cmd = {
+ 		/* For AP mode, use 20 MHz until the STA is authorized */
+@@ -500,7 +500,7 @@ static void iwl_mld_send_tlc_cmd(struct iwl_mld *mld,
+ 	} else {
+ 		IWL_ERR(mld, "Unsupported TLC config cmd version %d\n",
+ 			cmd_ver);
+-		return;
++		return -EOPNOTSUPP;
+ 	}
+ 
+ 	IWL_DEBUG_RATE(mld,
+@@ -513,6 +513,8 @@ static void iwl_mld_send_tlc_cmd(struct iwl_mld *mld,
+ 					      cmd_size);
+ 	if (ret)
+ 		IWL_ERR(mld, "Failed to send TLC cmd (%d)\n", ret);
++
++	return ret;
+ }
+ 
+ int iwl_mld_send_tlc_dhc(struct iwl_mld *mld, u8 sta_id, u32 type, u32 data)
+@@ -540,12 +542,12 @@ int iwl_mld_send_tlc_dhc(struct iwl_mld *mld, u8 sta_id, u32 type, u32 data)
+ 	return ret;
+ }
+ 
+-static void _iwl_mld_config_tlc_link(struct iwl_mld *mld,
+-				     struct ieee80211_vif *vif,
+-				     struct ieee80211_chanctx_conf *chan_ctx,
+-				     u32 fw_sta_mask,
+-				     struct ieee80211_link_sta *link_sta,
+-				     struct iwl_mld_tlc_sta_capa *capa)
++static int _iwl_mld_config_tlc_link(struct iwl_mld *mld,
++				    struct ieee80211_vif *vif,
++				    struct ieee80211_chanctx_conf *chan_ctx,
++				    u32 fw_sta_mask,
++				    struct ieee80211_link_sta *link_sta,
++				    struct iwl_mld_tlc_sta_capa *capa)
+ {
+ 	struct iwl_mld_sta *mld_sta = iwl_mld_sta_from_mac80211(link_sta->sta);
+ 	struct ieee80211_supported_band *sband;
+@@ -561,7 +563,7 @@ static void _iwl_mld_config_tlc_link(struct iwl_mld *mld,
+ 	 */
+ 
+ 	if (WARN_ON(!chan_ctx))
+-		return;
++		return -EINVAL;
+ 
+ 	band = chan_ctx->def.chan->band;
+ 	sband = mld->hw->wiphy->bands[band];
+@@ -587,9 +589,9 @@ static void _iwl_mld_config_tlc_link(struct iwl_mld *mld,
+ 	capa->eht_cap = &link_sta->eht_cap;
+ 	capa->uhr_cap = &link_sta->uhr_cap;
+ 
+-	iwl_mld_send_tlc_cmd(mld, vif, mld_sta, fw_sta_mask,
+-			     iwl_mld_phy_from_mac80211(chan_ctx)->fw_id,
+-			     capa);
++	return iwl_mld_send_tlc_cmd(mld, vif, mld_sta, fw_sta_mask,
++				    iwl_mld_phy_from_mac80211(chan_ctx)->fw_id,
++				    capa);
+ }
+ 
+ void iwl_mld_tlc_update_phy(struct iwl_mld *mld, struct ieee80211_vif *vif,
+@@ -635,25 +637,26 @@ void iwl_mld_tlc_update_phy(struct iwl_mld *mld, struct ieee80211_vif *vif,
+ 	}
+ }
+ 
+-static void iwl_mld_config_tlc_nan(struct iwl_mld *mld,
+-				   struct ieee80211_vif *vif,
++static bool iwl_mld_nan_tlc_inputs(struct iwl_mld *mld,
+ 				   struct ieee80211_link_sta *link_sta,
+-				   int fw_sta_id)
++				   int fw_sta_id,
++				   struct iwl_mld_nan_tlc *tlc)
+ {
+ 	struct ieee80211_nan_peer_sched *sched;
+ 	struct iwl_mld_nan_link *nan_link;
+ 	struct ieee80211_sta *nmi, *iter;
+ 	struct iwl_mld_vif *nan_mld_vif;
+-	u32 fw_sta_mask;
++
++	memset(tlc, 0, sizeof(*tlc));
+ 
+ 	nmi = wiphy_dereference(mld->wiphy, link_sta->sta->nmi);
+ 	if (WARN_ON(!nmi))
+-		return;
++		return false;
+ 
+ 	sched = nmi->nan_sched;
+ 
+ 	/* This sta might not be in the list yet as it is just getting added */
+-	fw_sta_mask = BIT(fw_sta_id);
++	tlc->sta_mask = BIT(fw_sta_id);
+ 	for_each_station(iter, mld->hw) {
+ 		struct iwl_mld_sta *mld_sta = iwl_mld_sta_from_mac80211(iter);
+ 		struct ieee80211_sta *iter_nmi;
+@@ -661,60 +664,152 @@ static void iwl_mld_config_tlc_nan(struct iwl_mld *mld,
+ 		iter_nmi = wiphy_dereference(mld->wiphy, iter->nmi);
+ 
+ 		if (iter_nmi == nmi)
+-			fw_sta_mask |= BIT(mld_sta->deflink.fw_id);
++			tlc->sta_mask |= BIT(mld_sta->deflink.fw_id);
+ 	}
+ 
+ 	if (WARN_ON(!mld->nan_device_vif))
+-		return;
++		return false;
+ 
+ 	nan_mld_vif = iwl_mld_vif_from_mac80211(mld->nan_device_vif);
+ 
+ 	for_each_mld_nan_valid_link(nan_mld_vif, nan_link) {
+-		struct ieee80211_chanctx_conf *chan_ctx;
+-		struct iwl_mld_tlc_sta_capa capa = {};
++		struct iwl_mld_nan_tlc_phy *phy =
++			&tlc->phys[nan_link - nan_mld_vif->nan.links];
+ 		struct cfg80211_chan_def *chandef;
+-		bool common_channel = false;
+ 
+-		chan_ctx = nan_link->chanctx;
+-		if (!chan_ctx)
++		if (!nan_link->chanctx)
+ 			continue;
+ 
+-		chandef = iwl_mld_get_chandef_from_chanctx(mld, chan_ctx);
++		phy->chan_ctx = nan_link->chanctx;
++		chandef = iwl_mld_get_chandef_from_chanctx(mld, phy->chan_ctx);
+ 
+-		capa.smps_mode = IEEE80211_SMPS_OFF; /* always off */
+-
+-		capa.rx_nss = 2; /* maximum we support */
+-		capa.bandwidth = ieee80211_chan_width_to_rx_bw(chandef->width);
++		phy->rx_nss = 2; /* maximum we support */
++		phy->bandwidth = ieee80211_chan_width_to_rx_bw(chandef->width);
+ 
+ 		for (int j = 0; j < (sched ? sched->n_channels : 0); j++) {
+ 			enum ieee80211_sta_rx_bandwidth rx_bw;
+ 			enum nl80211_chan_width width;
+ 			int chains;
+ 
+-			if (sched->channels[j].chanctx_conf != chan_ctx)
++			if (sched->channels[j].chanctx_conf != phy->chan_ctx)
+ 				continue;
+ 
+-			common_channel = true;
++			phy->common = true;
+ 
+ 			width = sched->channels[j].chanreq.oper.width;
+ 			rx_bw = ieee80211_chan_width_to_rx_bw(width);
+-			capa.bandwidth = min(capa.bandwidth, rx_bw);
++			phy->bandwidth = min(phy->bandwidth, rx_bw);
+ 
+ 			chains = sched->channels[j].needed_rx_chains;
+-			capa.rx_nss = min(capa.rx_nss, chains);
++			phy->rx_nss = min(phy->rx_nss, chains);
+ 		}
+ 
+ 		/* Apply minimum parameters if there is no common channel */
+-		if (!common_channel) {
+-			capa.bandwidth = IEEE80211_STA_RX_BW_20;
+-			capa.rx_nss = 1;
++		if (!phy->common) {
++			phy->bandwidth = IEEE80211_STA_RX_BW_20;
++			phy->rx_nss = 1;
+ 		}
++	}
++
++	tlc->authorized = iwl_mld_sta_from_mac80211(link_sta->sta)->sta_state >
++			  IEEE80211_STA_ASSOC;
++	tlc->valid = true;
++
++	return true;
++}
+ 
+-		capa.own_he_cap = &mld->wiphy->nan_capa.phy.he;
+-		/* no EHT/UHR for NAN */
++static bool iwl_mld_nan_tlc_equal(const struct iwl_mld_nan_tlc *a,
++				  const struct iwl_mld_nan_tlc *b)
 +{
-+	if (!old || old->n_channels != new->n_channels)
++	if (!a->valid || !b->valid || a->sta_mask != b->sta_mask ||
++	    a->authorized != b->authorized)
 +		return false;
 +
-+	for (int i = 0; i < new->n_channels; i++) {
-+		const struct ieee80211_nan_channel *chan = &new->channels[i];
-+		int j;
++	for (int i = 0; i < ARRAY_SIZE(a->phys); i++) {
++		const struct iwl_mld_nan_tlc_phy *x = &a->phys[i];
++		const struct iwl_mld_nan_tlc_phy *y = &b->phys[i];
 +
-+		for (j = 0; j < old->n_channels; j++) {
-+			const struct ieee80211_nan_channel *prev = &old->channels[j];
-+
-+			if (prev->chanctx_conf == chan->chanctx_conf &&
-+			    prev->needed_rx_chains == chan->needed_rx_chains &&
-+			    cfg80211_chandef_identical(&prev->chanreq.oper,
-+						       &chan->chanreq.oper))
-+				break;
-+		}
-+
-+		if (j == old->n_channels)
++		if (x->chan_ctx != y->chan_ctx || x->bandwidth != y->bandwidth ||
++		    x->rx_nss != y->rx_nss || x->common != y->common)
 +			return false;
 +	}
 +
 +	return true;
 +}
 +
- int ieee80211_nan_set_peer_sched(struct ieee80211_sub_if_data *sdata,
- 				 struct cfg80211_nan_peer_sched *sched)
- {
-@@ -694,9 +722,12 @@
++static int iwl_mld_send_tlc_nan(struct iwl_mld *mld,
++				struct ieee80211_vif *vif,
++				struct ieee80211_link_sta *link_sta,
++				const struct iwl_mld_nan_tlc *tlc)
++{
++	int ret = 0;
++
++	for (int i = 0; i < ARRAY_SIZE(tlc->phys); i++) {
++		const struct iwl_mld_nan_tlc_phy *phy = &tlc->phys[i];
++		struct iwl_mld_tlc_sta_capa capa = {
++			.smps_mode = IEEE80211_SMPS_OFF, /* always off */
++			.rx_nss = phy->rx_nss,
++			.bandwidth = phy->bandwidth,
++			.own_he_cap = &mld->wiphy->nan_capa.phy.he,
++			/* no EHT/UHR for NAN */
++		};
++
++		if (!phy->chan_ctx)
++			continue;
++
++		if (_iwl_mld_config_tlc_link(mld, vif, phy->chan_ctx,
++					     tlc->sta_mask, link_sta, &capa))
++			ret = -EIO;
++	}
++
++	return ret;
++}
++
++static void iwl_mld_config_tlc_nan(struct iwl_mld *mld,
++				   struct ieee80211_vif *vif,
++				   struct ieee80211_link_sta *link_sta,
++				   int fw_sta_id, bool force)
++{
++	struct iwl_mld_sta *mld_sta = iwl_mld_sta_from_mac80211(link_sta->sta);
++	struct iwl_mld_nan_tlc tlc;
++
++	if (!iwl_mld_nan_tlc_inputs(mld, link_sta, fw_sta_id, &tlc))
++		return;
++
++	/* A TLC command restarts rate selection, so skip unchanged inputs. */
++	if (!force && iwl_mld_nan_tlc_equal(&tlc, &mld_sta->nan_tlc))
++		return;
++
++	mld_sta->nan_tlc = tlc;
++
++	/* After a failed send, let the next update resend. */
++	if (iwl_mld_send_tlc_nan(mld, vif, link_sta, &tlc))
++		mld_sta->nan_tlc.valid = false;
++}
++
++void iwl_mld_update_tlc_nan(struct iwl_mld *mld, struct ieee80211_sta *nmi)
++{
++	struct ieee80211_sta *sta;
++
++	lockdep_assert_wiphy(mld->wiphy);
++
++	for_each_station(sta, mld->hw) {
++		struct iwl_mld_sta *mld_sta = iwl_mld_sta_from_mac80211(sta);
++		int fw_sta_id;
++
++		if (mld_sta->sta_type != STATION_TYPE_NAN_PEER_NDI ||
++		    !mld_sta->deflink.in_fw)
++			continue;
++
++		if (nmi && wiphy_dereference(mld->wiphy, sta->nmi) != nmi)
++			continue;
++
++		fw_sta_id = iwl_mld_fw_sta_id_from_link_sta(mld, &sta->deflink);
++		if (fw_sta_id < 0)
++			continue;
  
- 	/* Install the new schedule before calling the driver */
- 	old_sched = sta->sta.nan_sched;
-+	new_sched->rate_caps_unchanged =
-+		ieee80211_nan_peer_rate_caps_equal(old_sched, new_sched);
- 	sta->sta.nan_sched = new_sched;
+-		_iwl_mld_config_tlc_link(mld, vif, chan_ctx, fw_sta_mask,
+-					 link_sta, &capa);
++		iwl_mld_config_tlc_nan(mld, mld_sta->vif, &sta->deflink,
++				       fw_sta_id, false);
+ 	}
+ }
  
- 	ret = drv_nan_peer_sched_changed(sdata->local, sdata, sta);
-+	new_sched->rate_caps_unchanged = false;
- 	if (ret) {
- 		/* Revert to old schedule */
- 		sta->sta.nan_sched = old_sched;
+@@ -738,7 +833,7 @@ void iwl_mld_config_tlc_link(struct iwl_mld *mld,
+ 		return;
+ 
+ 	if (vif->type == NL80211_IFTYPE_NAN_DATA) {
+-		iwl_mld_config_tlc_nan(mld, vif, link_sta, fw_sta_id);
++		iwl_mld_config_tlc_nan(mld, vif, link_sta, fw_sta_id, true);
+ 		return;
+ 	}
+ 
+diff --git a/drivers/net/wireless/intel/iwlwifi/mld/tlc.h b/drivers/net/wireless/intel/iwlwifi/mld/tlc.h
+index c7ff209c9ab6..d5ba4cff3172 100644
+--- a/drivers/net/wireless/intel/iwlwifi/mld/tlc.h
++++ b/drivers/net/wireless/intel/iwlwifi/mld/tlc.h
+@@ -23,4 +23,10 @@ int iwl_mld_send_tlc_dhc(struct iwl_mld *mld, u8 sta_id, u32 type, u32 data);
+ void iwl_mld_tlc_update_phy(struct iwl_mld *mld, struct ieee80211_vif *vif,
+ 			    struct ieee80211_bss_conf *link_conf);
+ 
++/*
++ * Resend rates to the NAN data peers of @nmi (all of them if %NULL) whose
++ * inputs changed since they were last sent.
++ */
++void iwl_mld_update_tlc_nan(struct iwl_mld *mld, struct ieee80211_sta *nmi);
++
+ #endif /* __iwl_mld_tlc_h__ */
