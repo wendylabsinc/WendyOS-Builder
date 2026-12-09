@@ -45,7 +45,15 @@ fi
 if [ "${1:-}" = "--late" ]; then
     SUBJECT="${2:-}"
     case "$SUBJECT" in ''|*[!A-Za-z0-9_.-]*) echo "wendyos-sysext-apply: invalid package name '$SUBJECT'" >&2; exit 1 ;; esac
-    if [ -e "$DISABLED/$SUBJECT" ] || [ -e "$STATEDIR/$SUBJECT/files" ]; then exit 0; fi
+    [ ! -e "$STATEDIR/$SUBJECT/files" ] || exit 0
+    # The marker only withholds the bundled copy; a staged /data copy still activates.
+    if [ -e "$DISABLED/$SUBJECT" ]; then
+        staged=0
+        for f in "$ENABLED/$KVER/$SUBJECT.raw" "$ENABLED/any/$SUBJECT.raw" "$ENABLED/$SUBJECT.raw"; do
+            [ -e "$f" ] && staged=1
+        done
+        [ "$staged" = 1 ] || exit 0
+    fi
 fi
 
 # Restrict to /usr. The default set also covers /opt, where an ephemeral layer would

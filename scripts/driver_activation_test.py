@@ -1248,6 +1248,14 @@ fi
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(any(c.startswith("systemd-sysext") for c in calls))
 
+    def test_late_marker_does_not_block_staged_data_copy(self):
+        disabled = self.root / "data/extensions/disabled"
+        disabled.mkdir(parents=True)
+        (disabled / "card").touch()
+        result, calls = self.run_late()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("modprobe -- newwifi", calls)
+
     def test_late_activates_like_subject(self):
         self.with_builtin()
         result, calls = self.run_late()
