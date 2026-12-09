@@ -62,6 +62,12 @@ SRC_URI:append:iq-9075-evk-wendyos = " file://0014-iwlwifi-mld-order-NAN-TLC-by-
 # A NAN link has no BSS channel: size its A-MSDUs without warning on each update.
 SRC_URI:append:iq-8275-evk-wendyos = " file://0015-iwlwifi-mld-size-NAN-aggregates-for-scheduled-PHYs.patch"
 SRC_URI:append:iq-9075-evk-wendyos = " file://0015-iwlwifi-mld-size-NAN-aggregates-for-scheduled-PHYs.patch"
+# arm64 could read stale RX descriptors ("Invalid rxb from HW") and restart the firmware.
+SRC_URI:append:iq-8275-evk-wendyos = " file://0016-iwlwifi-pcie-order-RX-reads-after-the-write-pointer.patch"
+SRC_URI:append:iq-9075-evk-wendyos = " file://0016-iwlwifi-pcie-order-RX-reads-after-the-write-pointer.patch"
+# Tell user space when the firmware fails a deferred NAN schedule update.
+SRC_URI:append:iq-8275-evk-wendyos = " file://0017-iwlwifi-mld-report-failed-deferred-NAN-schedule-updates.patch"
+SRC_URI:append:iq-9075-evk-wendyos = " file://0017-iwlwifi-mld-report-failed-deferred-NAN-schedule-updates.patch"
 
 # IQ8's M.2 Bluetooth USB path needs the internal hub selected and enabled;
 # the external USB1 host connector also needs its Type-C controller and VBUS.
