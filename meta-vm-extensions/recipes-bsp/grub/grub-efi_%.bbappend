@@ -25,3 +25,29 @@
 # line is the only output channel at all.
 GRUB_BUILDIN:append = " regexp reboot sleep echo"
 
+# bli: at start GRUB writes the ID of the partition it was loaded from to the EFI
+# variable LoaderDevicePartUUID. The initramfs module rootwait reads it to find
+# the boot disk. bli brings GRUB's tpm module with it: when the guest has a TPM,
+# GRUB then measures what it loads and runs into TPM registers 8 and 9.
+# A device updated over the air keeps the GRUB it was flashed with. Without bli
+# there is no report: every boot then waits rootwait's settle time, and a second
+# disk with a partition of the same name makes rootwait refuse and restart.
+GRUB_BUILDIN:append = " bli"
+
+# GRUB sets root and prefix to the partition it was loaded from. oe-core's start
+# config, built into the GRUB file, then searches every disk for
+# /EFI/BOOT/grub.cfg and moves root to the first disk that holds one. With a
+# second WendyOS disk attached, grub.cfg, grubenv and the kernel would come from
+# that disk, while the initramfs takes the root from the disk GRUB was loaded
+# from. The patch removes the search. A guest whose firmware does not tell GRUB
+# its disk then does not boot. The start config lies one folder above ${S}, hence
+# patchdir.
+FILESEXTRAPATHS:prepend := "${THISDIR}/grub-efi:"
+SRC_URI:append = " file://0001-cfg-no-search.patch;patchdir=.."
+
+do_mkimage:prepend() {
+    # A patch dropped from SRC_URI would build oe-core's own start config in without any error.
+    if grep -q 'search' ${UNPACKDIR}/cfg; then
+        bbfatal "0001-cfg-no-search.patch is not applied: GRUB's start config still searches the disks for grub.cfg"
+    fi
+}

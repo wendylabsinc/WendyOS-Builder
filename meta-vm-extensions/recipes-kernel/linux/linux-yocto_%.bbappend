@@ -21,9 +21,14 @@ KMACHINE:vm-arm64-wendyos = "genericarm64"
 #
 # Deliberately NO virtio kernel fragment. genericarm64.scc includes cfg/virtio.scc
 # (VIRTIO/_PCI/_MMIO/_BLK/_NET/_CONSOLE/HW_RANDOM_VIRTIO all =y) plus boot-live,
-# usb-mass-storage, efi-ext and kubernetes for vfat/NLS/GPT/ext4. Everything an
-# initramfs-less VM needs to reach root=PARTLABEL= is already built in. Verified
-# against yocto-kernel-cache branch yocto-6.18.
+# usb-mass-storage, efi-ext and kubernetes for vfat/NLS/GPT/ext4. The VM kernel
+# carries an initramfs, but it holds no kernel modules and loads none. Everything
+# the VM needs to reach root=PARTLABEL= is already built in. Verified against
+# yocto-kernel-cache branch yocto-6.18.
+
+FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
+
+SRC_URI:append:vm-wendyos = " file://panic.cfg"
 
 require ${@'recipes-kernel/linux/game-controller.inc' if d.getVar('WENDYOS_GAME_CONTROLLER') == '1' else ''}
 
