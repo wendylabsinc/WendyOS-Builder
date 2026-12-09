@@ -1153,8 +1153,17 @@ firmware, and selects a CPU model the image can actually run on.
 ./scripts/run-vm.sh --dry-run --verbose    # print the qemu command, run nothing
 ./scripts/run-vm.sh --memory 8192 --cpus 8 # a bigger guest
 ./scripts/run-vm.sh --recreate             # wipe back to a first boot
+./scripts/run-vm.sh --pty                  # serial console on a link, for tio
 ./scripts/run-vm.sh --help                 # all options
 ```
+
+With `--pty` the guest's serial console is on the link `<workspace>/vm/console`.
+A serial terminal such as tio can attach to it and log it:
+`tio <workspace>/vm/console`. The QEMU monitor stays in the terminal that
+started the script. Start the serial terminal first: the guest starts at once,
+and what it prints before the terminal is attached is lost. Only one VM at a
+time can use `--pty`, because the link is one fixed path. It needs QEMU 9.2 or
+newer.
 
 The `wendy` password is locked on a fresh image; see
 [local credentials](docs/security-local-credentials.md) for how one is
@@ -1207,7 +1216,8 @@ Instances are independent — separate disks, separate UEFI variables, separate
 device identities — and each gets its own forwarded SSH port. State lives in
 `<workspace>/vm/<machine>/<name>/`, namespaced by machine so the same instance
 name can be used for each without collision. Delete that directory, or use
-`--recreate`, to reset one to a first boot.
+`--recreate`, to reset one to a first boot. Only one of the instances can run
+with `--pty`.
 
 After a rebuild, existing instances stay bound to the image they were created
 from. `run-vm.sh` warns when it notices this and `--recreate` moves an instance
