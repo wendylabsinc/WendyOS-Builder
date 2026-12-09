@@ -231,3 +231,81 @@ func TestManifestEntryDevkitOmitted(t *testing.T) {
 		t.Errorf("devkit key present for an entry without one: %s", raw)
 	}
 }
+
+func TestManifestEntryBuiltinDriversRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "entry.json")
+
+	in := validEntry()
+	in.BuiltinDrivers = []string{"intel-be202"}
+	if err := writeManifestEntry(path, in); err != nil {
+		t.Fatal(err)
+	}
+	out, err := readManifestEntry(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(out.BuiltinDrivers, in.BuiltinDrivers) {
+		t.Errorf("builtin_drivers = %v, want %v", out.BuiltinDrivers, in.BuiltinDrivers)
+	}
+}
+
+// A missing field means "not bundled", so nil must not serialise as null.
+func TestManifestEntryBuiltinDriversOmitted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "entry.json")
+
+	if err := writeManifestEntry(path, validEntry()); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "builtin_drivers") {
+		t.Errorf("builtin_drivers key present for an entry without one: %s", raw)
+	}
+}
+
+func TestMergeBuiltinDrivers(t *testing.T) {
+	tests := []struct {
+		name     string
+		existing []string
+		incoming []string
+		want     []string
+	}{
+		{"nil incoming keeps existing", []string{"a"}, nil, []string{"a"}},
+		{"incoming replaces existing", []string{"a"}, []string{"b"}, []string{"b"}},
+		{"incoming onto nil", nil, []string{"b"}, []string{"b"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := mergeBuiltinDrivers(tc.existing, tc.incoming); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseBuiltinDrivers(t *testing.T) {
+	tests := []struct {
+		in      string
+		want    []string
+		wantErr bool
+	}{
+		{"", nil, false},
+		{" , ,", nil, false},
+		{"intel-be202", []string{"intel-be202"}, false},
+		{" a.b , c_d,,e-f ", []string{"a.b", "c_d", "e-f"}, false},
+		{"bad name", nil, true},
+		{"a,../b", nil, true},
+	}
+	for _, tc := range tests {
+		got, err := parseBuiltinDrivers(tc.in)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("%q: err = %v, wantErr %v", tc.in, err, tc.wantErr)
+			continue
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%q: got %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
