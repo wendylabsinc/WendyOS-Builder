@@ -103,6 +103,43 @@ removal, and preservation of other-radio Wi-Fi Direct groups during NAN teardown
 These fixtures do not exercise firmware, actual NDP traffic or
 complete image builds; those require separate target and hardware checks.
 
+## Setup retries and restarts
+
+On IQ-9075 with the BE202 card, open data path setup frames were often
+reported as unacknowledged, and a rebooted device could not rejoin its
+neighbours. Patches 0007-0014 change the open (unsecured) setup as follows:
+
+- An unacknowledged Request, Response or Confirm is sent again at once. On
+  the first open data path with a peer that advertises a 2.4 GHz discovery
+  window, and only if the driver reports discovery windows, it is sent once
+  more in the next one. After that, a Response or Confirm counts as sent: a
+  lost ACK does not mean the peer missed the frame, and no later frame would
+  move the setup on. A Request waits a short grace period for an answer
+  (2 seconds, or the discovery window timeout below) before it gives up.
+- A copy of a Request that arrives within 10 seconds after its data path is
+  up, or after a crossed request kept ours, is dropped (same NDP ID,
+  initiator interface and dialog token). A restarted peer that reuses those
+  values later still reaches the Agent.
+- A peer with no data path or setup in progress may restart its schedule
+  sequence numbers. Its next advertisement replaces the cached availability
+  and unaligned schedule.
+- `ndp-request ... two_way=1` asks for an open data path without a Confirm.
+  Secure and paired setups, and a responder that changes the schedule, still
+  use one. Two devices that request each other at the same time with
+  `two_way=1` keep the request from the lower management address. The
+  `status` output contains `ndp_two_way=1` when the supplicant supports it.
+- The first open data path uses the discovery windows both devices advertise,
+  when the driver reports them. Its setup timeouts are then at least 5
+  seconds, and longer than four of the longer of the two discovery window
+  intervals.
+- Frames with an all-zero transmitter address are dropped before they can
+  create or change a peer.
+
+The module suite covers frames lost before and after delivery (lost ACKs),
+late Request copies (also after a crossed request), crossed requests, setup
+without discovery window reports, and the schedule refresh after a peer
+restart.
+
 ## Android connection compatibility
 
 A Pixel 7 could discover a Wendy service but fail to establish the direct Wi-Fi

@@ -3,22 +3,31 @@ Subject: [PATCH] NAN: retry an unacknowledged open NDP Request
 
 Upstream-Status: Pending
 
-After a radio restart, peers can discover one another while initial
-unicast Requests go unacknowledged. The NAN initiator then waits the
-full 30-second application-response timeout after the driver has
-reported that the Request went unacknowledged.
+After a radio restart, peers can discover one another while the first
+unicast Requests go unacknowledged. The initiator then waited the full
+30-second response timeout.
 
-Use the existing transaction-checked, single-frame retry for open NDP
-Requests too. If the transmission retry also fails, leave a short grace
-period for a response from a receiver whose acknowledgement was lost.
-A successfully acknowledged Request retains the normal response timeout.
-Drop the first transmission of each handshake frame in the module suite.
+Resend an unacknowledged open Request once. If the resend also fails,
+leave a short grace period for a Response from a peer whose ACK was
+lost. A resend can still arrive after its NDP has connected: drop a
+Request with the NDP ID, initiator NDI and dialog token of an NDP that
+connected less than 10 seconds ago. A restarted peer that reuses those
+values later can still rejoin. Test a lost Request and a late copy.
 
 diff --git a/src/nan/nan.c b/src/nan/nan.c
-index ede4652..3e7d0a7 100644
+index 959e912..74a484d 100644
 --- a/src/nan/nan.c
 +++ b/src/nan/nan.c
-@@ -2512,12 +2512,16 @@ static void nan_retry_open_ndp_tx(struct nan_data *nan, struct nan_peer *peer,
+@@ -2107,6 +2107,8 @@ static int nan_ndp_connected(struct nan_data *nan, struct nan_peer *peer)
+ 
+ 	/* Move the NDP to the list of tracked NDPs */
+ 	peer->ndp_setup.ndp->connected = true;
++	peer->ndp_setup.ndp->dialog_token = peer->ndp_setup.dialog_token;
++	os_get_reltime(&peer->ndp_setup.ndp->connected_time);
+ 	dl_list_add(&peer->ndps, &peer->ndp_setup.ndp->list);
+ 	peer->ndp_setup.ndp = NULL;
+ 
+@@ -2525,10 +2527,14 @@ static bool nan_retry_open_ndp_tx(struct nan_data *nan, struct nan_peer *peer,
  				  size_t len, enum nan_subtype subtype)
  {
  	struct nan_ndp_setup *setup = &peer->ndp_setup;
@@ -31,24 +40,25 @@ index ede4652..3e7d0a7 100644
  	bool matches;
 +	int ret;
  
--	if (setup->retried_open_tx || nan_parse_naf(nan, mgmt, len, &msg))
-+	if ((*retried && !request) || nan_parse_naf(nan, mgmt, len, &msg))
- 		return;
- 
- 	if (msg.attrs.ndpe_len) {
-@@ -2536,10 +2540,22 @@ static void nan_retry_open_ndp_tx(struct nan_data *nan, struct nan_peer *peer,
+ 	if (nan_parse_naf(nan, mgmt, len, &msg))
+ 		return true;
+@@ -2549,13 +2555,24 @@ static bool nan_retry_open_ndp_tx(struct nan_data *nan, struct nan_peer *peer,
  	if (!matches)
- 		return;
+ 		return true;
  
--	setup->retried_open_tx = true;
+-	if (setup->retried_open_tx)
+-		return false;
 +	if (*retried) {
++		if (!request)
++			return false;
 +		/* The Request retry also went unacknowledged. Leave a short
 +		 * grace period in case the peer received it anyway. */
 +		eloop_deplete_timeout(NAN_NDP_SETUP_TIMEOUT_SHORT, 0,
 +				      nan_peer_state_timeout, nan, peer);
-+		return;
++		return true;
 +	}
-+
+ 
+-	setup->retried_open_tx = true;
 +	*retried = true;
  	wpa_printf(MSG_DEBUG, "NAN: Retrying unacknowledged NDP frame %u to "
  		   MACSTR, subtype, MAC2STR(peer->nmi_addr));
@@ -60,9 +70,15 @@ index ede4652..3e7d0a7 100644
 +	else if (!ret && !request)
  		eloop_replenish_timeout(NAN_NDP_SETUP_TIMEOUT_SHORT, 0,
  					nan_peer_state_timeout, nan, peer);
- }
-@@ -2581,7 +2597,9 @@ int nan_tx_status(struct nan_data *nan, const u8 *dst, const u8 *data,
- 	 * still advance the setup while the retry is outstanding. */
+ 	return true;
+@@ -2593,11 +2610,13 @@ int nan_tx_status(struct nan_data *nan, const u8 *dst, const u8 *data,
+ 
+ 	subtype = mgmt->u.action.u.naf.subtype;
+ 
+-	/* Resend an unacknowledged open Response or Confirm once before
+-	 * treating it as sent. */
++	/* Resend an unacknowledged open setup frame once before treating it
++	 * as sent. */
  	if (!acked && peer->ndp_setup.ndp && !peer->ndp_setup.sec.present &&
  	    peer->ndp_setup.status != NAN_NDP_STATUS_REJECTED &&
 -	    ((subtype == NAN_SUBTYPE_DATA_PATH_RESPONSE &&
@@ -71,12 +87,23 @@ index ede4652..3e7d0a7 100644
 +	     (subtype == NAN_SUBTYPE_DATA_PATH_RESPONSE &&
  	      peer->ndp_setup.state == NAN_NDP_STATE_REQ_RECV) ||
  	     (subtype == NAN_SUBTYPE_DATA_PATH_CONFIRM &&
- 	      peer->ndp_setup.state == NAN_NDP_STATE_RES_RECV))) {
+ 	      peer->ndp_setup.state == NAN_NDP_STATE_RES_RECV)) &&
 diff --git a/src/nan/nan_i.h b/src/nan/nan_i.h
-index 3cde9fa..9eb1e2a 100644
+index 3cde9fa..83105db 100644
 --- a/src/nan/nan_i.h
 +++ b/src/nan/nan_i.h
-@@ -189,6 +189,7 @@ struct nan_ndp_setup {
+@@ -158,6 +158,10 @@ struct nan_ndp {
+ 	u8 init_ndi[ETH_ALEN];
+ 	u8 resp_ndi[ETH_ALEN];
+ 
++	/* Setup dialog token and completion time, to spot a late resend */
++	u8 dialog_token;
++	struct os_reltime connected_time;
++
+ 	struct nan_qos qos;
+ 	u8 gtk_id;
+ };
+@@ -189,6 +193,7 @@ struct nan_ndp_setup {
  	u8 dialog_token;
  	u8 publish_inst_id;
  	bool conf_req;
@@ -84,45 +111,207 @@ index 3cde9fa..9eb1e2a 100644
  	bool retried_open_tx;
  	enum nan_reason reason;
  	u8 *ssi;
+diff --git a/src/nan/nan_module_test_cases.c b/src/nan/nan_module_test_cases.c
+index 92140c0..d420d48 100644
+--- a/src/nan/nan_module_test_cases.c
++++ b/src/nan/nan_module_test_cases.c
+@@ -788,7 +788,8 @@ static struct nan_test_case three_ndps_deacreasing_security = {
+ 
+ 
+ static struct nan_test_case open_ndp_lost_frames = {
+-	.name = "Open NDP after a lost Response and Confirm",
++	.name = "Open NDP after a lost Request, Response and Confirm",
++	.lose_request = 1,
+ 	.lose_response = 1,
+ 	.lose_confirm = 1,
+ 	.pub_conf = {
+@@ -861,6 +862,44 @@ static struct nan_test_case confirm_ack_lost = {
+ 	}
+ };
+ 
++static struct nan_test_case late_request_resend = {
++	.name = "Open NDP ignores a resent Request that arrives after setup",
++	.lose_request = 1,
++	.deliver_lost = true,
++	.late_request = 2,
++	.pub_conf = {
++		.schedule_cb = nan_test_schedule_cb_all_ndc,
++		.get_chans_cb = nan_test_get_chans_default,
++		.n_ndps = 1,
++		.ndp_confs = {
++			{
++				.accept_request = 1,
++				.term_once_connected = 0,
++				.expected_result =
++					NAN_TEST_NDP_NOTIFY_CONNECTED,
++			},
++		},
++		.pot_avail = {
++			0x12, 0x0a, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00,
++			0xba, 0x02, 0x20, 0x02, 0x04
++		},
++		.pot_avail_len = 13,
++	},
++	.sub_conf = {
++		.schedule_cb = nan_test_schedule_cb_all_no_ndc,
++		.get_chans_cb = nan_test_get_chans_default,
++		.n_ndps = 1,
++		.ndp_confs = {
++			{
++				.accept_request = 1,
++				.term_once_connected = 0,
++				.expected_result =
++					NAN_TEST_NDP_NOTIFY_CONNECTED,
++			},
++		},
++	}
++};
++
+ 
+ static const struct nan_test_case *g_nan_test_cases[] = {
+ 	&three_way_ndp_two_way_ndl_chan_149,
+@@ -878,6 +917,7 @@ static const struct nan_test_case *g_nan_test_cases[] = {
+ 	&three_ndps_deacreasing_security,
+ 	&open_ndp_lost_frames,
+ 	&confirm_ack_lost,
++	&late_request_resend,
+ 	NULL
+ };
+ 
 diff --git a/src/nan/nan_module_tests.c b/src/nan/nan_module_tests.c
-index c172ba9..f43b615 100644
+index d468eb7..4463183 100644
 --- a/src/nan/nan_module_tests.c
 +++ b/src/nan/nan_module_tests.c
-@@ -90,6 +90,7 @@ struct nan_test_global {
+@@ -90,11 +90,16 @@ struct nan_test_global {
  	struct dl_list devs;
  	struct dl_list actions;
  	struct wpabuf *elems;
-+	bool lose_request;
- 	bool lose_response;
- 	bool lose_confirm;
++	u8 lose_request;
+ 	u8 lose_response;
+ 	u8 lose_confirm;
+ 	bool deliver_lost;
++	u8 late_request;
++	struct dl_list held;
+ 	unsigned int connects;
+ 	unsigned int disconnects;
++	u8 requests_sent;
++	unsigned int requests_notified;
  };
-@@ -802,8 +803,12 @@ static int nan_test_send_naf_cb(void *ctx, const u8 *dst, const u8 *src,
+ 
+ #define DEV_NOT_INIT_ERR(_dev)                                        \
+@@ -146,6 +151,7 @@ static void nan_test_global_init(struct nan_test_global *global)
+ 	os_memset(global, 0, sizeof(struct nan_test_global));
+ 	dl_list_init(&global->devs);
+ 	dl_list_init(&global->actions);
++	dl_list_init(&global->held);
+ 
+ 	global->elems = wpabuf_alloc_copy(elems, sizeof(elems));
+ 
+@@ -193,6 +199,13 @@ static void nan_test_global_deinit(struct nan_test_global *global)
+ 		os_free(action);
+ 	}
+ 
++	dl_list_for_each_safe(action, action_next, &global->held,
++			      struct nan_test_action, list) {
++		dl_list_del(&action->list);
++		os_free(action->ctx);
++		os_free(action);
++	}
++
+ 	wpabuf_free(global->elems);
+ }
+ 
+@@ -575,9 +588,10 @@ nan_test_ndp_action_notfi_cb(void *ctx,
+ 
+ 	DEV_NOT_INIT_ERR_VOID(dev);
+ 
+-	if (params->is_request)
++	if (params->is_request) {
+ 		type = NAN_TEST_NDP_NOTIFY_REQUEST;
+-	else
++		dev->global->requests_notified++;
++	} else
+ 		type = NAN_TEST_NDP_NOTIFY_RESPONSE;
+ 
+ 	nan_test_ndp_action(dev, type, &params->ndp_id,
+@@ -811,7 +825,11 @@ static int nan_test_send_naf_cb(void *ctx, const u8 *dst, const u8 *src,
  	os_memcpy(tx_status->dst, dst, ETH_ALEN);
  	tx_status->acked = 1;
  	mgmt = wpabuf_head(data);
--	if (mgmt->u.action.u.naf.subtype == NAN_SUBTYPE_DATA_PATH_RESPONSE &&
--	    dev->global->lose_response) {
+-	if (mgmt->u.action.u.naf.subtype ==
 +	if (mgmt->u.action.u.naf.subtype == NAN_SUBTYPE_DATA_PATH_REQUEST &&
 +	    dev->global->lose_request) {
-+		dev->global->lose_request = false;
++		dev->global->lose_request--;
 +		tx_status->acked = 0;
 +	} else if (mgmt->u.action.u.naf.subtype ==
-+		   NAN_SUBTYPE_DATA_PATH_RESPONSE && dev->global->lose_response) {
- 		dev->global->lose_response = false;
+ 		   NAN_SUBTYPE_DATA_PATH_RESPONSE && dev->global->lose_response) {
+ 		dev->global->lose_response--;
  		tx_status->acked = 0;
- 	} else if (mgmt->u.action.u.naf.subtype ==
-@@ -1271,6 +1276,7 @@ static int nan_test_run(void)
+@@ -837,6 +855,16 @@ static int nan_test_send_naf_cb(void *ctx, const u8 *dst, const u8 *src,
+ 	if (!cur_action)
+ 		goto fail;
+ 
++	/* The resend leaves the radio only after the setup has completed */
++	if (mgmt->u.action.u.naf.subtype == NAN_SUBTYPE_DATA_PATH_REQUEST &&
++	    dev->global->late_request &&
++	    ++dev->global->requests_sent == dev->global->late_request) {
++		dl_list_del(&dev_action->list);
++		dl_list_del(&cur_action->list);
++		dl_list_add_tail(&dev->global->held, &dev_action->list);
++		dl_list_add_tail(&dev->global->held, &cur_action->list);
++	}
++
+ 	return 0;
+ 
+ fail:
+@@ -1302,9 +1330,11 @@ static int nan_test_run(void)
  			   curr_tc->name);
  
  		nan_test_global_init(&global);
-+		global.lose_request = curr_tc->lose_first_ndp_tx;
- 		global.lose_response = curr_tc->lose_first_ndp_tx;
- 		global.lose_confirm = curr_tc->lose_first_ndp_tx;
++		global.lose_request = curr_tc->lose_request;
+ 		global.lose_response = curr_tc->lose_response;
+ 		global.lose_confirm = curr_tc->lose_confirm;
+ 		global.deliver_lost = curr_tc->deliver_lost;
++		global.late_request = curr_tc->late_request;
  		sub = nan_test_ndp_setup(&global,
-@@ -1311,7 +1317,8 @@ static int nan_test_run(void)
+ 					 &curr_tc->pub_conf,
+ 					 &curr_tc->sub_conf);
+@@ -1332,6 +1362,21 @@ static int nan_test_run(void)
+ 			if (!ret)
+ 				ret = nan_test_iteration_done(&global);
+ 
++			/* Deliver the held resend to the connected peers */
++			if (!ret && !dl_list_empty(&global.held)) {
++				while (!dl_list_empty(&global.held)) {
++					struct nan_test_action *held =
++						dl_list_first(&global.held,
++							      struct nan_test_action,
++							      list);
++
++					dl_list_del(&held->list);
++					dl_list_add_tail(&global.actions,
++							 &held->list);
++				}
++				ret = nan_test_run_actions(&global);
++			}
++
+ 			wpa_printf(MSG_INFO,
+ 				   "\n======> NAN TEST CASE: %s: iter=%zu: result=%s <======\n",
+ 				   curr_tc->name, i,
+@@ -1343,6 +1388,9 @@ static int nan_test_run(void)
  			}
  		}
  
++		if (curr_tc->late_request)
++			failed |= global.requests_notified != 1 ||
++				!dl_list_empty(&global.held);
+ 		/* Copies must not tear down or re-create the data path */
+ 		if (curr_tc->deliver_lost)
+ 			failed |= global.connects != 2 ||
+@@ -1350,7 +1398,8 @@ static int nan_test_run(void)
+ 				(curr_tc->sub_conf.ndp_confs[0].term_once_connected ||
+ 				 curr_tc->pub_conf.ndp_confs[0].term_once_connected ?
+ 				 2 : 0);
 -		failed |= global.lose_response || global.lose_confirm;
 +		failed |= global.lose_request || global.lose_response ||
 +			global.lose_confirm;
@@ -130,15 +319,89 @@ index c172ba9..f43b615 100644
  			   "\n======> NAN TEST CASE: %s: Done. Result=%s <======\n",
  			   curr_tc->name, failed ? "FAILED" : "SUCCESS");
 diff --git a/src/nan/nan_module_tests.h b/src/nan/nan_module_tests.h
-index 27f14cb..6c96452 100644
+index c4c23a0..17d0dbc 100644
 --- a/src/nan/nan_module_tests.h
 +++ b/src/nan/nan_module_tests.h
-@@ -125,7 +125,7 @@ struct nan_device {
+@@ -125,17 +125,21 @@ struct nan_device {
   * @name: Test name
   * @pub_conf: Publisher test configuration
   * @sub_conf: Subscriber test configuration
-- * @lose_first_ndp_tx: Drop the first Response and Confirm of the exchange
-+ * @lose_first_ndp_tx: Drop the first Request, Response, and Confirm
++ * @lose_request: Report this many Requests as unacknowledged
+  * @lose_response: Report this many Responses as unacknowledged
+  * @lose_confirm: Report this many Confirms as unacknowledged
+  * @deliver_lost: Deliver the unacknowledged frames anyway (lost ACK)
++ * @late_request: Hold the Nth Request sent until the setup completes
   */
  struct nan_test_case {
  	const char *name;
+ 	struct nan_test_dev_conf pub_conf;
+ 	struct nan_test_dev_conf sub_conf;
++	u8 lose_request;
+ 	u8 lose_response;
+ 	u8 lose_confirm;
+ 	bool deliver_lost;
++	u8 late_request;
+ };
+ 
+ const struct nan_test_case * nan_test_case_get_next(void);
+diff --git a/src/nan/nan_ndp.c b/src/nan/nan_ndp.c
+index 74bd263..4391ac2 100644
+--- a/src/nan/nan_ndp.c
++++ b/src/nan/nan_ndp.c
+@@ -340,6 +340,42 @@ static int nan_ndp_attr_handle_tlvs(struct nan_data *nan,
+ }
+ 
+ 
++#define NAN_NDP_LATE_RESEND_SEC 10
++
++static struct nan_ndp * nan_ndp_find_ndp(struct nan_peer *peer,
++					 u8 ndp_id, const u8 *init_ndi);
++
++
++/*
++ * nan_ndp_req_is_late_resend - Whether a Request repeats an established NDP
++ * @peer: The peer that sent the Request
++ * @ndp_attr: The received NDP attribute
++ * Returns: true if the Request should be dropped silently
++ *
++ * An initiator resends an unacknowledged Request, and a copy can still arrive
++ * after the NDP it created has connected. A restarted peer starts its NDP IDs
++ * and dialog tokens from 1 again, so its fresh Request can carry the same
++ * values; that one must still reach the Agent.
++ */
++static bool nan_ndp_req_is_late_resend(struct nan_peer *peer,
++				       const struct ieee80211_ndp *ndp_attr)
++{
++	struct nan_ndp *ndp;
++	struct os_reltime now;
++
++	os_get_reltime(&now);
++	ndp = nan_ndp_find_ndp(peer, ndp_attr->ndp_id,
++			       ndp_attr->initiator_ndi);
++	if (!ndp || ndp->dialog_token != ndp_attr->dialog_token)
++		return false;
++
++	/* A resend waits at most one shared discovery window (8.4 s at the
++	 * longest interval); a restarted peer takes longer to come back. */
++	return !os_reltime_expired(&now, &ndp->connected_time,
++				   NAN_NDP_LATE_RESEND_SEC);
++}
++
++
+ static int nan_ndp_attr_handle_req(struct nan_data *nan, struct nan_peer *peer,
+ 				   struct ieee80211_ndp *ndp_attr, u16 ndp_len,
+ 				   u8 status, bool ndpe)
+@@ -377,6 +413,13 @@ static int nan_ndp_attr_handle_req(struct nan_data *nan, struct nan_peer *peer,
+ 		return -1;
+ 	}
+ 
++	if (nan_ndp_req_is_late_resend(peer, ndp_attr)) {
++		wpa_printf(MSG_DEBUG,
++			   "NAN: NDP: req: Drop a late resend of NDP %u",
++			   ndp_attr->ndp_id);
++		return 1;
++	}
++
+ 	/* Note: The QoS setting should be set in the response. */
+ 	ndp_setup->ndp = nan_ndp_alloc(nan, peer, 0,
+ 				       ndp_attr->initiator_ndi,
