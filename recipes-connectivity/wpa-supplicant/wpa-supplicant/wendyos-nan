@@ -27,7 +27,7 @@ Commands:
   subscribe-sync <arguments...> Subscribe in the synchronized NAN cluster
   transmit <arguments...>       Run wpa_cli nan_transmit
   events                        Monitor NAN events until interrupted
-  schedule-default              Configure a portable 2.4 GHz NDP schedule
+  schedule-default              Configure a portable 2.4 GHz NDP schedule if none is active
   schedule <arguments...>       Run wpa_cli nan_sched_config_map
   ndi-create [interface]        Create a NAN data interface (default: ndi0)
   ndi-remove [interface]        Remove a NAN data interface
@@ -493,7 +493,9 @@ schedule-default)
     # 2437 MHz is accepted under the conservative world/AU regulatory states
     # seen on Jetson. The bitmap advertises a broad availability window so an
     # NDP can be negotiated without relying on a DFS/passive 5 GHz channel.
-    expect_ok iface_cli nan_sched_config_map map_id=1 2437:0e000000
+    # A shared radio keeps the schedule it already runs: changing it under
+    # live data paths is a deferred update the BE202 firmware has asserted on.
+    expect_ok iface_cli nan_sched_config_map map_id=1 2437:0e000000 keep_active
     ;;
 schedule)
     [ "$#" -gt 0 ] || usage

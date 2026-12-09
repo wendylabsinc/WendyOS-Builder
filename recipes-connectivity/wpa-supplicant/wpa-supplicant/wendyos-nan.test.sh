@@ -46,7 +46,7 @@ assert_last '-p /ctrl -i nan0 nan_publish service_name=wendy.test ttl=60 sync=1'
 assert_last '-p /ctrl -i nan0 nan_subscribe service_name=wendy.test ttl=60 sync=1'
 
 "$HELPER" schedule-default >/dev/null
-assert_last '-p /ctrl -i nan0 nan_sched_config_map map_id=1 2437:0e000000'
+assert_last '-p /ctrl -i nan0 nan_sched_config_map map_id=1 2437:0e000000 keep_active'
 
 "$HELPER" schedule map_id=7 2462:0e000000 >/dev/null
 assert_last '-p /ctrl -i nan0 nan_sched_config_map map_id=7 2462:0e000000'

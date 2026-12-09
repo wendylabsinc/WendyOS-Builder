@@ -19,6 +19,7 @@ SRC_URI += " \
     file://0012-NAN-retry-open-setup-in-discovery-windows.patch \
     file://0013-NAN-handle-crossed-open-requests.patch \
     file://0014-NAN-drop-frames-without-a-transmitter.patch \
+    file://0015-NAN-skip-unchanged-schedule.patch \
     file://wendyos-nan \
     file://wendyos-nan-control.conf \
     "
