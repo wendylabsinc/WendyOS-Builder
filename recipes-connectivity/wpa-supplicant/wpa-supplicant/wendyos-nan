@@ -10,6 +10,7 @@ NDI_IFACE=${WENDYOS_NAN_NDI_IFACE:-ndi0}
 WPA_CLI=${WENDYOS_NAN_WPA_CLI:-/usr/sbin/wpa_cli}
 SYSTEMCTL=${WENDYOS_NAN_SYSTEMCTL:-/usr/bin/systemctl}
 RUNTIME_DIR=${WENDYOS_NAN_RUNTIME_DIR:-/run/wendyos-nan}
+WIPHY_DIR=${WENDYOS_NAN_WIPHY_DIR:-/sys/class/ieee80211}
 P2P_RESTORE_MARKER=$RUNTIME_DIR/p2p-interfaces
 
 usage() {
@@ -127,12 +128,23 @@ require_iface_type() {
     return 1
 }
 
+has_wiphy() {
+    for wiphy in "$WIPHY_DIR"/*; do
+        [ -e "$wiphy" ] && return 0
+    done
+    return 1
+}
+
 select_nan_parent() {
     selected_parent=
     selected_radio=
     checked_parent=0
     candidates=$(list_ifaces)
     if [ -n "$PARENT_IFACE" ]; then
+        case "$PARENT_IFACE" in p2p-dev-*)
+            echo "NAN parent $PARENT_IFACE is a P2P device, not a station" >&2
+            return 1 ;;
+        esac
         has_iface "$PARENT_IFACE" || {
             echo "NAN parent $PARENT_IFACE is not present" >&2
             return 1
@@ -165,11 +177,15 @@ select_nan_parent() {
         selected_parent=$candidate
         selected_radio=$radio
     done
-    # NetworkManager can attach the station after the supplicant starts.
-    # The agent retries this startup error and stops only if a capability
-    # query actually confirmed that no usable parent supports NAN.
+    # NetworkManager can attach the station after the supplicant starts,
+    # so the agent retries while a radio exists. Without one, NAN cannot
+    # start and the agent must see the no-hardware error.
     if [ "$checked_parent" -eq 0 ]; then
-        echo "Waiting for a supplicant interface to check NAN capability" >&2
+        if has_wiphy; then
+            echo "Waiting for a supplicant interface to check NAN capability" >&2
+        else
+            echo "No NAN-capable parent interface is available" >&2
+        fi
         return 1
     fi
     [ -n "$selected_parent" ] || {

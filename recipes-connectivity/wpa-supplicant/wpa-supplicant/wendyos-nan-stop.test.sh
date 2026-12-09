@@ -18,6 +18,8 @@ export WENDYOS_NAN_WPA_CLI="$TEST_DIR/wpa_cli"
 export WENDYOS_NAN_SYSTEMCTL="$TEST_DIR/systemctl"
 export WENDYOS_NAN_TEST_STATE="$TEST_DIR/ifaces"
 export WENDYOS_NAN_TEST_SYSTEMCTL_LOG="$TEST_DIR/systemctl.log"
+export WENDYOS_NAN_WIPHY_DIR="$TEST_DIR/ieee80211"
+mkdir -p "$WENDYOS_NAN_WIPHY_DIR/phy0"
 
 cat >"$WENDYOS_NAN_WPA_CLI" <<'EOF'
 #!/bin/sh
@@ -98,6 +100,19 @@ if WENDYOS_NAN_TEST_CAPABILITY=USD "$HELPER" start >"$TEST_DIR/unsupported.out" 
     exit 1
 fi
 grep -Fxq 'No NAN-capable parent interface is available' "$TEST_DIR/unsupported.err"
+# A board with no radio at all must report missing hardware, not wait.
+printf 'wifi_display=0\n' >"$WENDYOS_NAN_TEST_STATE"
+if WENDYOS_NAN_WIPHY_DIR="$TEST_DIR/no-radio" "$HELPER" start >"$TEST_DIR/no-radio.out" 2>"$TEST_DIR/no-radio.err"; then
+    echo 'start accepted a board without a radio' >&2
+    exit 1
+fi
+grep -Fxq 'No NAN-capable parent interface is available' "$TEST_DIR/no-radio.err"
+printf 'ifname=p2p-dev-wlan0\nphyname=phy0\nnan_mgmt=0\nnan_data=0\n' >"$WENDYOS_NAN_TEST_STATE"
+if WENDYOS_NAN_PARENT_IFACE=p2p-dev-wlan0 "$HELPER" start >"$TEST_DIR/p2p-parent.out" 2>"$TEST_DIR/p2p-parent.err"; then
+    echo 'start accepted a P2P device as the configured parent' >&2
+    exit 1
+fi
+grep -Fxq 'NAN parent p2p-dev-wlan0 is a P2P device, not a station' "$TEST_DIR/p2p-parent.err"
 assert_absent '^restart ' "$WENDYOS_NAN_TEST_SYSTEMCTL_LOG"
 
 printf 'p2p-dev-wlan0\n' >"$WENDYOS_NAN_RUNTIME_DIR/p2p-interfaces"
