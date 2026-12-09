@@ -28,6 +28,7 @@ NC='\033[0m' # No Color
 VERBOSE=false
 DRY_RUN=false
 RECREATE=false
+PTY=false
 
 # Configuration (all overridable by flag; BUILD_DIR also by environment)
 BUILD_DIR="${BUILD_DIR:-build}"
@@ -207,6 +208,10 @@ Options:
                          autodetected CODE/VARS pflash pair. Mainly for booting
                          a firmware this script does not know about; the
                          normal path is autodetection.
+        --pty            Serial console on a link at <workspace>/vm/console,
+                         for a serial terminal such as tio. The QEMU monitor
+                         stays in this terminal. One VM at a time. Needs QEMU
+                         9.2 or newer.
     -v, --verbose        Verbose/debug output
         --dry-run        Print what would be done, run nothing
     -h, --help           Show this help
@@ -222,11 +227,13 @@ Examples:
     $0 --dry-run --verbose              # show the qemu command line
     $0 -- -device usb-tablet            # append raw qemu arguments
     $0 -m vm-arm64-wendyos              # the arm64 image (TCG on an x86_64 host)
+    $0 --pty                            # serial console on a link, for tio
 
 Shutting down cleanly:
     Run 'poweroff' in the guest, or press Ctrl-A then C for the QEMU monitor and
     type 'system_powerdown'. Do NOT use Ctrl-A X — that kills the VM instantly,
     which can leave an in-progress A/B update half-applied.
+    With --pty, type 'system_powerdown' at the (qemu) prompt in this terminal.
 
 Notes:
     - The guest reaches host services at 10.0.2.2 (QEMU user networking). That
@@ -343,6 +350,10 @@ main() {
                 ;;
             --recreate)
                 RECREATE=true
+                shift
+                ;;
+            --pty)
+                PTY=true
                 shift
                 ;;
             -v|--verbose)
@@ -525,12 +536,33 @@ main() {
         SSH_PORT="$(find_free_port 2222)" || exit 1
     fi
 
+    # One fixed path for every machine and instance: a serial terminal profile
+    # can name it, and QEMU refuses to start a second VM on the same link.
+    local console_link="${workspace_dir}/vm/console"
+    if [[ "${PTY}" == "true" ]]; then
+        # QEMU leaves the link behind when it crashes. Remove it only when its
+        # terminal is gone. A link to a live terminal must stay, so that QEMU
+        # refuses to start.
+        if [[ -L "${console_link}" && ! -e "${console_link}" ]]; then
+            execute "rm -f '${console_link}'"
+        fi
+    fi
+
     info "SSH:       ssh -p ${SSH_PORT} wendy@localhost"
     info "           (only on an image built with WENDYOS_SSHD = \"1\")"
     info "           (no default password: see docs/security-local-credentials.md)"
+    if [[ "${PTY}" == "true" ]]; then
+        info "Console:   ${console_link}"
+        info "           attach a serial terminal, for example: tio ${console_link}"
+        info "           (start the terminal before this script: the guest starts at once, and its first output is otherwise lost)"
+    fi
     info ""
     success "Starting ${NAME} (${CPUS} vCPU, ${MEMORY} MB, ${accel})."
-    info "Exit cleanly with 'poweroff' in the guest, or Ctrl-A C then 'system_powerdown'."
+    if [[ "${PTY}" == "true" ]]; then
+        info "Exit cleanly with 'poweroff' in the guest, or 'system_powerdown' at the (qemu) prompt in this terminal."
+    else
+        info "Exit cleanly with 'poweroff' in the guest, or Ctrl-A C then 'system_powerdown'."
+    fi
     info ""
 
     local -a fw_args=()
@@ -557,6 +589,17 @@ main() {
         -device "virtio-rng-pci,rng=rng0"
         -nographic
     )
+    if [[ "${PTY}" == "true" ]]; then
+        # signal=off: on a plain stdio monitor Ctrl-C ends QEMU at once, which
+        # can leave an A/B update half-applied, the same as Ctrl-A X.
+        qemu_cmd+=(
+            -chardev "pty,id=con,path=${console_link}"
+            -serial chardev:con
+            -chardev "stdio,id=mon,signal=off"
+            -mon chardev=mon
+        )
+    fi
+
     qemu_cmd+=("${EXTRA_ARGS[@]}")
 
     if [[ "${DRY_RUN}" == "true" ]]; then

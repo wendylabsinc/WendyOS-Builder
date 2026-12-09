@@ -69,7 +69,16 @@ Useful options:
 | `--dry-run --verbose` | Print the command, run nothing |
 | `--memory 8192 --cpus 8` | A bigger guest |
 | `--recreate` | Wipe back to a first boot |
+| `--pty` | Serial console on a link, for tio |
 | `--help` | All options |
+
+With `--pty` the guest's serial console is on the link `<workspace>/vm/console`.
+A serial terminal such as tio can attach to it and log it:
+`tio <workspace>/vm/console`. The QEMU monitor stays in the terminal that
+started the script. Start the serial terminal first: the guest starts at once,
+and what it prints before the terminal is attached is lost. Only one VM at a
+time can use `--pty`, because the link is one fixed path. It needs QEMU 9.2 or
+newer.
 
 The `wendy` password is locked on a fresh image. See
 [local credentials](security-local-credentials.md) for how one is provisioned.
@@ -121,6 +130,7 @@ costs a few hundred KB rather than a full disk copy:
 - **State lives in** `vm/<machine>/<name>/` in the project folder. It is
   grouped by machine, so the x86-64 and arm64 VMs can use the same name.
 - **To reset one** to a first boot, delete its folder or use `--recreate`.
+- **Only one of them** can run with `--pty`.
 - **After a rebuild,** existing VMs keep the image they were created from.
   `run-vm.sh` warns you, and `--recreate` moves a VM to the newest build.
 
