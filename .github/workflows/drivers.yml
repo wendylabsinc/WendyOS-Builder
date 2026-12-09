@@ -312,8 +312,8 @@ jobs:
           modules=$(jq -r '(.modules_load // []) | join(",")' "drivers/$DRIVER/driver.json")
           version=$(jq -r '.version // ""' "drivers/$DRIVER/driver.json")
 
-          # A public devkit is only a build input for a driver-only PR. Publish
-          # under the PR version that `drivers install --pr` resolves.
+          # On a PR, publish under the PR version that `drivers install --pr`
+          # resolves.
           if [[ "${GITHUB_EVENT_NAME:-}" == "pull_request" ]]; then
             OS_VERSION="pr-${PR_NUMBER}"
             IS_NIGHTLY=true
