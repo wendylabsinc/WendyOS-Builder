@@ -380,6 +380,13 @@ else
         DOCKER_ARGS="${DOCKER_ARGS} --env-file ${DOCKER_ENV}"
     }
 
+    # make shell exports WENDYOS_VERSION, worked out on the host where git can
+    # read a worktree; let bitbake inside the container see it.
+    if [[ -n "${WENDYOS_VERSION:-}" ]]; then
+        DOCKER_ARGS="${DOCKER_ARGS} -e WENDYOS_VERSION=${WENDYOS_VERSION}"
+        DOCKER_ARGS="${DOCKER_ARGS} -e BB_ENV_PASSTHROUGH_ADDITIONS=WENDYOS_VERSION"
+    fi
+
     ensure_macos_volumes
 
     docker run \

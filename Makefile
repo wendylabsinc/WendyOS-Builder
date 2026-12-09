@@ -43,6 +43,18 @@ MAKEFILE_DIR := $(shell dirname $(realpath $(firstword $(MAKEFILE_LIST))))
 PROJECT_DIR := $(shell dirname $(MAKEFILE_DIR))
 DOCKER_DIR := $(PROJECT_DIR)/docker
 
+# OS version for local builds: the newest X.Y.Z release tag on the first-parent
+# line of the layer bitbake builds, which the shared build dir's bblayers.conf
+# names and need not be this checkout. Worked out on the host because git cannot
+# resolve a worktree inside the build container; if empty, wendyos-version tries.
+BUILD_META_REPO := $(shell sed -n 's/^WENDYOS_META_REPO = "\(.*\)"/\1/p' "$(PROJECT_DIR)/$(BUILD_DIR)/conf/bblayers.conf" 2>/dev/null)
+ifeq ($(origin WENDYOS_VERSION),undefined)
+WENDYOS_VERSION := $(shell cd "$(if $(BUILD_META_REPO),$(PROJECT_DIR)/$(BUILD_META_REPO),$(MAKEFILE_DIR))" && bash scripts/release-version.sh current 2>/dev/null)
+endif
+ifneq ($(WENDYOS_VERSION),)
+export WENDYOS_VERSION
+endif
+
 # Docker volumes for macOS (case-sensitive storage)
 VOLUME_BUILD := wendyos-build-tmp
 VOLUME_SSTATE := wendyos-sstate-cache
@@ -177,13 +189,14 @@ build: _check-machine _check-setup _ensure-volumes
 		cd $(PROJECT_DIR) && \
 		. ./$(BUILD_DIR)/.wendyos-env && \
 		source ./repos/$$WENDYOS_LAYER_TREE/openembedded-core/oe-init-build-env $(BUILD_DIR) && \
-		BB_ENV_PASSTHROUGH_ADDITIONS="MACHINE WENDYOS_AGENT_VERSION WENDYOS_AGENT_SHA256" MACHINE=$(MACHINE) bitbake $(IMAGE_TARGET); \
+		BB_ENV_PASSTHROUGH_ADDITIONS="MACHINE WENDYOS_AGENT_VERSION WENDYOS_AGENT_SHA256 WENDYOS_VERSION" MACHINE=$(MACHINE) bitbake $(IMAGE_TARGET); \
 	elif [ "$$(uname)" = "Darwin" ]; then \
 		docker run \
 			--rm -t \
 			--privileged \
 			-e "TERM=xterm-256color" \
 			-e "LANG=C.UTF-8" \
+			-e WENDYOS_VERSION \
 			-v $(PROJECT_DIR):$(DOCKER_WORKDIR) \
 			-v $(VOLUME_BUILD):$(DOCKER_WORKDIR)/build/tmp \
 			-v $(VOLUME_SSTATE):$(DOCKER_WORKDIR)/sstate-cache \
@@ -194,7 +207,7 @@ build: _check-machine _check-setup _ensure-volumes
 				cd $(DOCKER_WORKDIR) && \
 				. ./$(BUILD_DIR)/.wendyos-env && \
 				source ./repos/$$WENDYOS_LAYER_TREE/openembedded-core/oe-init-build-env $(BUILD_DIR) && \
-				BB_ENV_PASSTHROUGH_ADDITIONS="MACHINE WENDYOS_AGENT_VERSION WENDYOS_AGENT_SHA256" MACHINE=$(MACHINE) bitbake $(IMAGE_TARGET) \
+				BB_ENV_PASSTHROUGH_ADDITIONS="MACHINE WENDYOS_AGENT_VERSION WENDYOS_AGENT_SHA256 WENDYOS_VERSION" MACHINE=$(MACHINE) bitbake $(IMAGE_TARGET) \
 			'; \
 	else \
 		cd $(DOCKER_DIR) && docker run \
@@ -204,13 +217,14 @@ build: _check-machine _check-setup _ensure-volumes
 			--privileged \
 			-e "TERM=xterm-256color" \
 			-e "LANG=C.UTF-8" \
+			-e WENDYOS_VERSION \
 			-v $(PROJECT_DIR):$(DOCKER_WORKDIR) \
 			$(DOCKER_REPO):$(DOCKER_TAG) \
 			/bin/bash -c '\
 				cd $(DOCKER_WORKDIR) && \
 				. ./$(BUILD_DIR)/.wendyos-env && \
 				source ./repos/$$WENDYOS_LAYER_TREE/openembedded-core/oe-init-build-env $(BUILD_DIR) && \
-				BB_ENV_PASSTHROUGH_ADDITIONS="MACHINE WENDYOS_AGENT_VERSION WENDYOS_AGENT_SHA256" MACHINE=$(MACHINE) bitbake $(IMAGE_TARGET) \
+				BB_ENV_PASSTHROUGH_ADDITIONS="MACHINE WENDYOS_AGENT_VERSION WENDYOS_AGENT_SHA256 WENDYOS_VERSION" MACHINE=$(MACHINE) bitbake $(IMAGE_TARGET) \
 			'; \
 	fi
 	@printf "\n"
@@ -231,6 +245,7 @@ build-sdk: _check-machine _check-setup _ensure-volumes
 			--privileged \
 			-e "TERM=xterm-256color" \
 			-e "LANG=C.UTF-8" \
+			-e WENDYOS_VERSION \
 			-v $(PROJECT_DIR):$(DOCKER_WORKDIR) \
 			-v $(VOLUME_BUILD):$(DOCKER_WORKDIR)/build/tmp \
 			-v $(VOLUME_SSTATE):$(DOCKER_WORKDIR)/sstate-cache \
@@ -241,7 +256,7 @@ build-sdk: _check-machine _check-setup _ensure-volumes
 				cd $(DOCKER_WORKDIR) && \
 				. ./$(BUILD_DIR)/.wendyos-env && \
 				source ./repos/$$WENDYOS_LAYER_TREE/openembedded-core/oe-init-build-env $(BUILD_DIR) && \
-				BB_ENV_PASSTHROUGH_ADDITIONS="MACHINE WENDYOS_AGENT_VERSION WENDYOS_AGENT_SHA256" MACHINE=$(MACHINE) bitbake $(IMAGE_TARGET) -c populate_sdk \
+				BB_ENV_PASSTHROUGH_ADDITIONS="MACHINE WENDYOS_AGENT_VERSION WENDYOS_AGENT_SHA256 WENDYOS_VERSION" MACHINE=$(MACHINE) bitbake $(IMAGE_TARGET) -c populate_sdk \
 			'; \
 	else \
 		cd $(DOCKER_DIR) && docker run \
@@ -251,13 +266,14 @@ build-sdk: _check-machine _check-setup _ensure-volumes
 			--privileged \
 			-e "TERM=xterm-256color" \
 			-e "LANG=C.UTF-8" \
+			-e WENDYOS_VERSION \
 			-v $(PROJECT_DIR):$(DOCKER_WORKDIR) \
 			$(DOCKER_REPO):$(DOCKER_TAG) \
 			/bin/bash -c '\
 				cd $(DOCKER_WORKDIR) && \
 				. ./$(BUILD_DIR)/.wendyos-env && \
 				source ./repos/$$WENDYOS_LAYER_TREE/openembedded-core/oe-init-build-env $(BUILD_DIR) && \
-				BB_ENV_PASSTHROUGH_ADDITIONS="MACHINE WENDYOS_AGENT_VERSION WENDYOS_AGENT_SHA256" MACHINE=$(MACHINE) bitbake $(IMAGE_TARGET) -c populate_sdk \
+				BB_ENV_PASSTHROUGH_ADDITIONS="MACHINE WENDYOS_AGENT_VERSION WENDYOS_AGENT_SHA256 WENDYOS_VERSION" MACHINE=$(MACHINE) bitbake $(IMAGE_TARGET) -c populate_sdk \
 			'; \
 	fi
 	@printf "\n"
