@@ -1107,6 +1107,10 @@ jobs:
               ARGS+=(--devkit-file "$DEVKIT_FILE" --devkit-kernel "$DEVKIT_KVER" --devkit-machine "$MACHINE")
             fi
 
+            # Written by the image build when driver add-ons ship in the image.
+            BUILTIN_FILE="$DEPLOY_DIR/wendyos-builtin-drivers.txt"
+            if [[ -s "$BUILTIN_FILE" ]]; then ARGS+=(--builtin-drivers "$(paste -sd, "$BUILTIN_FILE")"); fi
+
             # No retry loop: uploads go to unique per-version paths (no shared
             # state to race on) and the publisher's storage client already
             # retries transient errors internally.
