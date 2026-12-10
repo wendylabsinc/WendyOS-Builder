@@ -29,12 +29,12 @@ their existing Intel backport instead. The original Qualcomm radio packages
 remain in the base image.
 
 IQ kernel releases include a deterministic fingerprint of the resolved kernel
-configuration, followed by meta-qcom's source suffix: the first 12 characters of
-the kernel commit and the number of patches applied on top of it, for example
+configuration and the contents of the applied patches, followed by meta-qcom's
+source suffix: the first 12 characters of the kernel commit and the number of
+patches applied on top of it, for example
 `7.3.0-rc4-wendyos-cfg<fingerprint>-g1a0586064ee1-p<patches>`. Config-only
-changes, a new kernel commit and an added or removed patch therefore select a
-new matching devkit and add-on automatically. Editing a patch without changing
-the number of patches does not change the release. The same release travels
+changes, a new kernel commit, and an added, removed or edited patch therefore
+select a new matching devkit and add-on automatically. The same release travels
 through the kernel, devkit, published metadata and module vermagic; no
 hand-maintained ABI suffix is required.
 
