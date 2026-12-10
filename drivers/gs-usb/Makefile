@@ -1,4 +1,4 @@
-# gs_usb.c is drivers/net/can/usb/gs_usb.c from Linux stable v6.8.12, unmodified.
+# gs_usb.c is the L4T kernel's own copy (nv-tegra linux-noble 78272943).
 # The Thor kernel ships can/can_dev as modules but leaves CONFIG_CAN_GS_USB unset.
 obj-m := gs_usb.o
 
