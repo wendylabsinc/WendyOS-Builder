@@ -9,6 +9,7 @@
 WENDYOS_UPDATE_BOOTLOADER ?= "0"
 WENDYOS_EFI_DEBUG ?= "0"
 WENDYOS_PERSIST_JOURNAL_LOGS ?= "0"
+WENDYOS_CAN ?= "1"
 # WiFi support
 DISTRO_FEATURES:append = " wifi"
 # RPi .wks layouts live in meta-rpi-extensions/files/wic/

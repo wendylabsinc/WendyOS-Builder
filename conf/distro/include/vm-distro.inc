@@ -1,14 +1,15 @@
 # WendyOS VM distro configuration.
 # Required from wendyos.conf when MACHINEOVERRIDES contains "vm-wendyos".
 
-# No firmware-update, USB-gadget or GPU story in a VM.
-# The build banner lists these three (BUILDCFG_VARS in wendyos.conf). Setting
+# No firmware-update, USB-gadget, GPU or CAN in a VM.
+# The build banner lists these four (BUILDCFG_VARS in wendyos.conf). Setting
 # them here keeps it true for a VM: the distro default for
 # WENDYOS_UPDATE_BOOTLOADER is "1". WENDYOS_EFI_DEBUG is not set: only Jetson
 # reads it, and the banner does not list it.
 WENDYOS_UPDATE_BOOTLOADER ?= "0"
 WENDYOS_USB_GADGET ?= "0"
 WENDYOS_NVIDIA_DGPU ?= "0"
+WENDYOS_CAN ?= "0"
 
 # The VM is discovered over the host network, not a direct USB gadget link, so
 # do not restrict Avahi to usb0.

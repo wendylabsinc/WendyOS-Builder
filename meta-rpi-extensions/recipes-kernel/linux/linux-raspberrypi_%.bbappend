@@ -49,3 +49,6 @@ require recipes-kernel/linux/bluetooth-le-pending.inc
 SRC_URI += "file://0004-bluetooth-legacy-active-scan-retain-expiry.patch"
 require recipes-kernel/linux/bluetooth-hci-pending.inc
 require recipes-kernel/linux/bluetooth-serdev.inc
+
+# SocketCAN: the shared CAN fragment, when WENDYOS_CAN is "1".
+require ${@'recipes-kernel/linux/can.inc' if d.getVar('WENDYOS_CAN') == '1' else ''}
