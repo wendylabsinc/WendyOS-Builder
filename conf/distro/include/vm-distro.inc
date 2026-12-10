@@ -1,13 +1,14 @@
 # WendyOS VM distro configuration.
 # Required from wendyos.conf when MACHINEOVERRIDES contains "vm-wendyos".
 
-# No firmware-update, USB-gadget or GPU in a VM.
+# No firmware-update, USB-gadget, GPU or CAN in a VM.
 # These are set so the build banner shows the right values. A machine conf or
 # local.conf still overrides them. WENDYOS_EFI_DEBUG is not set: it is
 # Tegra-only.
 WENDYOS_UPDATE_BOOTLOADER ?= "0"
 WENDYOS_USB_GADGET ?= "0"
 WENDYOS_NVIDIA_DGPU ?= "0"
+WENDYOS_CAN ?= "0"
 
 # The VM is discovered over the host network, not a direct USB gadget link, so
 # do not restrict Avahi to usb0.
