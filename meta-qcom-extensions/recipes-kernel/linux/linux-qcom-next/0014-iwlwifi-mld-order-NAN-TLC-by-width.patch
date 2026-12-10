@@ -1,0 +1,88 @@
+Subject: [PATCH] wifi: iwlwifi: mld: send NAN rates narrow to wide
+ (workaround)
+
+This is a workaround. Its cause is not known.
+
+A NAN data peer gets one TLC command per NAN PHY, sent in FW link ID
+order. Which band holds the lower link ID depends on the order the
+links were added. On IQ9 with a BE202, a 38 s run with the stock order
+averaged 13.47 Mbit/s. Sending the 20 MHz PHY before the 80 MHz PHY at
+authorization gave 175.18 Mbit/s, with 99.12% of the payload received
+on 5220 MHz, 80 MHz, two streams. Only the order changed; each command
+carried the same settings.
+
+What the code shows:
+- Each command pairs a PHY ID with the bandwidth computed for that PHY
+  only. The 2.4 GHz PHY never gets 80 MHz settings from the driver.
+- The TLC API (version 6) adds the PHY ID so that the firmware can keep
+  one rate context per station and PHY (upstream 5f05d2018005 and
+  c4286559de5a say so). If the firmware does that, the order should not
+  matter.
+- The TLC notification carries no PHY ID. The driver keeps one A-MSDU
+  limit and one last rate per station, so the PHY whose notification
+  arrives last sets the A-MSDU size for all PHYs.
+
+What is not known: whether the firmware applies the last TLC command to
+the whole station, and whether the A-MSDU limit alone explains the gap.
+
+To confirm, revert this patch, enable iwlwifi device tracing (command
+0x50f, notification 0x5f7) and capture both NAN channels from a third
+radio. 80 MHz HE frames on 5 GHz without the A-MSDU bit point to the
+notification. 20 MHz or legacy rates on 5 GHz, or the data moving to
+2.4 GHz, point to the firmware. Drop this patch when the cause is fixed.
+
+Upstream-Status: Inappropriate [workaround, cause not known]
+---
+ drivers/net/wireless/intel/iwlwifi/mld/tlc.c | 38 ++++++++++++--------
+ 1 file changed, 23 insertions(+), 15 deletions(-)
+
+diff --git a/drivers/net/wireless/intel/iwlwifi/mld/tlc.c b/drivers/net/wireless/intel/iwlwifi/mld/tlc.c
+index 6b47db37cd83..d067243e7c92 100644
+--- a/drivers/net/wireless/intel/iwlwifi/mld/tlc.c
++++ b/drivers/net/wireless/intel/iwlwifi/mld/tlc.c
+@@ -744,22 +744,30 @@ static int iwl_mld_send_tlc_nan(struct iwl_mld *mld,
+ {
+ 	int ret = 0;
+ 
+-	for (int i = 0; i < ARRAY_SIZE(tlc->phys); i++) {
+-		const struct iwl_mld_nan_tlc_phy *phy = &tlc->phys[i];
+-		struct iwl_mld_tlc_sta_capa capa = {
+-			.smps_mode = IEEE80211_SMPS_OFF, /* always off */
+-			.rx_nss = phy->rx_nss,
+-			.bandwidth = phy->bandwidth,
+-			.own_he_cap = &mld->wiphy->nan_capa.phy.he,
+-			/* no EHT/UHR for NAN */
+-		};
+-
+-		if (!phy->chan_ctx)
+-			continue;
++	/*
++	 * Workaround: send narrower PHYs first. Sending the 80 MHz PHY last
++	 * took a peer from 13 to 175 Mbit/s; the cause is not known yet.
++	 */
++	for (int bw = IEEE80211_STA_RX_BW_20; bw <= IEEE80211_STA_RX_BW_MAX;
++	     bw++) {
++		for (int i = 0; i < ARRAY_SIZE(tlc->phys); i++) {
++			const struct iwl_mld_nan_tlc_phy *phy = &tlc->phys[i];
++			struct iwl_mld_tlc_sta_capa capa = {
++				.smps_mode = IEEE80211_SMPS_OFF, /* always off */
++				.rx_nss = phy->rx_nss,
++				.bandwidth = phy->bandwidth,
++				.own_he_cap = &mld->wiphy->nan_capa.phy.he,
++				/* no EHT/UHR for NAN */
++			};
++
++			if (!phy->chan_ctx || phy->bandwidth != bw)
++				continue;
+ 
+-		if (_iwl_mld_config_tlc_link(mld, vif, phy->chan_ctx,
+-					     tlc->sta_mask, link_sta, &capa))
+-			ret = -EIO;
++			if (_iwl_mld_config_tlc_link(mld, vif, phy->chan_ctx,
++						     tlc->sta_mask, link_sta,
++						     &capa))
++				ret = -EIO;
++		}
+ 	}
+ 
+ 	return ret;

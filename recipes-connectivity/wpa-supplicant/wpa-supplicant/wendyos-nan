@@ -10,6 +10,7 @@ NDI_IFACE=${WENDYOS_NAN_NDI_IFACE:-ndi0}
 WPA_CLI=${WENDYOS_NAN_WPA_CLI:-/usr/sbin/wpa_cli}
 SYSTEMCTL=${WENDYOS_NAN_SYSTEMCTL:-/usr/bin/systemctl}
 RUNTIME_DIR=${WENDYOS_NAN_RUNTIME_DIR:-/run/wendyos-nan}
+WIPHY_DIR=${WENDYOS_NAN_WIPHY_DIR:-/sys/class/ieee80211}
 P2P_RESTORE_MARKER=$RUNTIME_DIR/p2p-interfaces
 
 usage() {
@@ -27,7 +28,7 @@ Commands:
   subscribe-sync <arguments...> Subscribe in the synchronized NAN cluster
   transmit <arguments...>       Run wpa_cli nan_transmit
   events                        Monitor NAN events until interrupted
-  schedule-default              Configure a portable 2.4 GHz NDP schedule
+  schedule-default              Configure a portable 2.4 GHz NDP schedule if none is active
   schedule <arguments...>       Run wpa_cli nan_sched_config_map
   ndi-create [interface]        Create a NAN data interface (default: ndi0)
   ndi-remove [interface]        Remove a NAN data interface
@@ -127,11 +128,23 @@ require_iface_type() {
     return 1
 }
 
+has_wiphy() {
+    for wiphy in "$WIPHY_DIR"/*; do
+        [ -e "$wiphy" ] && return 0
+    done
+    return 1
+}
+
 select_nan_parent() {
     selected_parent=
     selected_radio=
+    checked_parent=0
     candidates=$(list_ifaces)
     if [ -n "$PARENT_IFACE" ]; then
+        case "$PARENT_IFACE" in p2p-dev-*)
+            echo "NAN parent $PARENT_IFACE is a P2P device, not a station" >&2
+            return 1 ;;
+        esac
         has_iface "$PARENT_IFACE" || {
             echo "NAN parent $PARENT_IFACE is not present" >&2
             return 1
@@ -141,6 +154,7 @@ select_nan_parent() {
     for candidate in $candidates; do
         # This interface must survive removal of the P2P devices.
         case "$candidate" in p2p-dev-*) continue ;; esac
+        checked_parent=1
         capabilities=$(global_cli raw "IFNAME=$candidate" GET_CAPABILITY nan) || {
             echo "Cannot query NAN capabilities for $candidate" >&2
             return 1
@@ -163,6 +177,17 @@ select_nan_parent() {
         selected_parent=$candidate
         selected_radio=$radio
     done
+    # NetworkManager can attach the station after the supplicant starts,
+    # so the agent retries while a radio exists. Without one, NAN cannot
+    # start and the agent must see the no-hardware error.
+    if [ "$checked_parent" -eq 0 ]; then
+        if has_wiphy; then
+            echo "Waiting for a supplicant interface to check NAN capability" >&2
+        else
+            echo "No NAN-capable parent interface is available" >&2
+        fi
+        return 1
+    fi
     [ -n "$selected_parent" ] || {
         echo "No NAN-capable parent interface is available" >&2
         return 1
@@ -493,7 +518,9 @@ schedule-default)
     # 2437 MHz is accepted under the conservative world/AU regulatory states
     # seen on Jetson. The bitmap advertises a broad availability window so an
     # NDP can be negotiated without relying on a DFS/passive 5 GHz channel.
-    expect_ok iface_cli nan_sched_config_map map_id=1 2437:0e000000
+    # A shared radio keeps the schedule it already runs: changing it under
+    # live data paths is a deferred update the BE202 firmware has asserted on.
+    expect_ok iface_cli nan_sched_config_map map_id=1 2437:0e000000 keep_active
     ;;
 schedule)
     [ "$#" -gt 0 ] || usage

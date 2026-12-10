@@ -56,7 +56,8 @@ def main():
         for name in ('wendyos-nan.test.sh', 'wendyos-nan-stop.test.sh'):
             subprocess.run(['sh', str(files / name)], check=True)
         subprocess.run(['python3', str(files / 'wendyos-nan-lifecycle.test.py'), '-v'], check=True)
-        for name in ('wendyos-nan-parent.test.py', 'wendyos-nan-peer.test.py'):
+        for name in ('wendyos-nan-parent.test.py', 'wendyos-nan-peer.test.py',
+                     'wendyos-nan-sched.test.py'):
             subprocess.run(['python3', str(files / name), str(source)], check=True)
         module_runner = files / 'wendyos-nan-module.test.py'
         if module_runner.exists():
