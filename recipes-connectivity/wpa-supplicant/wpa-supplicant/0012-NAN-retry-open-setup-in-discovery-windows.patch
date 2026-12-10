@@ -1,0 +1,487 @@
+Subject: [PATCH] NAN: retry open NDP negotiation in a committed discovery window
+
+Use the common rendezvous while establishing or closing the only open
+data path, when the driver reports discovery windows and the peer
+advertises a 2.4 GHz one. Resend a setup frame once more in a later
+low-band discovery window, and apply the data schedule before exposing
+the NDI. Setup timeouts then cover at least four of the slower of the
+two discovery windows.
+
+Upstream-Status: Pending
+---
+diff --git a/src/nan/nan.c b/src/nan/nan.c
+index 2d9c31b..90c2ccc 100644
+--- a/src/nan/nan.c
++++ b/src/nan/nan.c
+@@ -1748,6 +1748,21 @@ int nan_configure_peer_schedule(struct nan_data *nan, struct nan_peer *peer,
+ 		return -1;
+ 	}
+ 
++	/* Establish the first open NDP in the advertised discovery windows.
++	 * Install the full peer map before attaching its NDI. The retries
++	 * depend on the driver reporting each window.
++	 */
++	if (nan->cfg->dw_notif && peer->ndp_setup.ndp &&
++	    !peer->ndp_setup.sec.present &&
++	    !(peer->pairing.flags & NAN_PAIRING_FLAG_PAIRED) &&
++	    peer->ndp_setup.state != NAN_NDP_STATE_DONE &&
++	    dl_list_empty(&peer->ndps) &&
++	    (capa->cdw_info & NAN_CDW_INFO_2G_MASK)) {
++		wpa_printf(MSG_DEBUG, "NAN: Use committed discovery windows for the first open NDP");
++		sched.n_maps = 0;
++		peer->ndp_setup.ndp->discovery_window_setup = true;
++	}
++
+ 	ulw_elems = nan_peer_build_ulw_attrs(&peer->info);
+ 
+ 	ret = nan->cfg->set_peer_schedule(nan->cfg->cb_ctx, peer->nmi_addr,
+@@ -1876,9 +1891,51 @@ static void nan_peer_state_timeout(void *eloop_ctx, void *timeout_ctx)
+ }
+ 
+ 
++/* Time for four 2.4 GHz discovery windows in which both devices are awake:
++ * room for a retry and the peer's answer, plus a margin. */
++static unsigned int nan_dw_setup_timeout(struct nan_data *nan,
++					 struct nan_peer *peer)
++{
++	struct nan_dev_capa_entry *cur;
++	unsigned int cdw, peer_cdw, period_us;
++
++	cdw = nan->cfg->dev_capa.cdw_info & NAN_CDW_INFO_2G_MASK;
++	if (cdw < 1 || cdw > 5)
++		cdw = 1;
++	dl_list_for_each(cur, &peer->info.dev_capa, struct nan_dev_capa_entry,
++			 list) {
++		peer_cdw = cur->capa.cdw_info & NAN_CDW_INFO_2G_MASK;
++		/* 6 and 7 are reserved */
++		if (peer_cdw <= 5 && peer_cdw > cdw)
++			cdw = peer_cdw;
++	}
++
++	/* A discovery window starts every 512 TU */
++	period_us = (512 * 1024) << (cdw - 1);
++	return MAX(5, 4 * period_us / 1000000 + 1);
++}
++
++
++/* Several discovery windows can elapse between queuing an open setup frame
++ * and receiving the answer, so no setup timeout may be shorter than that. */
++static unsigned int nan_peer_setup_timeout(struct nan_data *nan,
++					   struct nan_peer *peer,
++					   unsigned int sec)
++{
++	if (peer->ndp_setup.ndp &&
++	    peer->ndp_setup.ndp->discovery_window_setup &&
++	    peer->ndp_setup.state != NAN_NDP_STATE_DONE &&
++	    peer->ndp_setup.status != NAN_NDP_STATUS_REJECTED)
++		return MAX(sec, nan_dw_setup_timeout(nan, peer));
++	return sec;
++}
++
++
+ static void nan_set_peer_timeout(struct nan_data *nan, struct nan_peer *peer,
+ 				 unsigned int sec, unsigned int usec)
+ {
++	sec = nan_peer_setup_timeout(nan, peer, sec);
++
+ 	wpa_printf(MSG_DEBUG, "NAN: Set timeout: " MACSTR " %u.%06u sec",
+ 		   MAC2STR(peer->nmi_addr), sec, usec);
+ 
+@@ -2551,6 +2608,46 @@ static struct nan_peer *nan_tx_status_get_peer(struct nan_data *nan,
+ }
+ 
+ 
++static bool nan_open_tx_expected(const struct nan_ndp_setup *setup, u8 subtype)
++{
++	return (subtype == NAN_SUBTYPE_DATA_PATH_REQUEST &&
++		setup->state == NAN_NDP_STATE_START) ||
++		(subtype == NAN_SUBTYPE_DATA_PATH_RESPONSE &&
++		 setup->state == NAN_NDP_STATE_REQ_RECV) ||
++		(subtype == NAN_SUBTYPE_DATA_PATH_CONFIRM &&
++		 setup->state == NAN_NDP_STATE_RES_RECV);
++}
++
++
++/* An NDP setup reset clears the pending frame. The next window may
++ * also arrive after an RX or an ACK has already advanced the setup. */
++void nan_ndp_next_dw(struct nan_data *nan, unsigned int freq)
++{
++	struct nan_peer *peer;
++
++	if (!nan || !nan->dw_retry_pending || !is_24ghz_freq(freq))
++		return;
++
++	nan->dw_retry_pending = false;
++	dl_list_for_each(peer, &nan->peer_list, struct nan_peer, list) {
++		struct nan_ndp_setup *setup = &peer->ndp_setup;
++		u8 subtype = setup->pending_dw_subtype;
++
++		setup->pending_dw_subtype = 0;
++		if (!subtype || !setup->ndp || !setup->ndp->discovery_window_setup ||
++		    setup->sec.present || peer->pairing.flags & NAN_PAIRING_FLAG_PAIRED ||
++		    setup->status == NAN_NDP_STATUS_REJECTED ||
++		    !nan_open_tx_expected(setup, subtype))
++			continue;
++
++		setup->last_dw_subtype = subtype;
++		wpa_printf(MSG_DEBUG, "NAN: Discovery window retry frame %u to "
++			   MACSTR, subtype, MAC2STR(peer->nmi_addr));
++		nan_action_send(nan, peer, subtype);
++	}
++}
++
++
+ /* Returns false when a Response or Confirm is out of retries. The peer may
+  * still have it, and no later frame would advance the setup. */
+ static bool nan_retry_open_ndp_tx(struct nan_data *nan, struct nan_peer *peer,
+@@ -2587,11 +2684,19 @@ static bool nan_retry_open_ndp_tx(struct nan_data *nan, struct nan_peer *peer,
+ 		return true;
+ 
+ 	if (*retried) {
++		/* Both attempts can finish between two discovery windows. */
++		if (setup->ndp->discovery_window_setup &&
++		    setup->last_dw_subtype != subtype) {
++			setup->pending_dw_subtype = subtype;
++			nan->dw_retry_pending = true;
++			return true;
++		}
+ 		if (!request)
+ 			return false;
+ 		/* The Request retry also went unacknowledged. Leave a short
+ 		 * grace period in case the peer received it anyway. */
+-		eloop_deplete_timeout(NAN_NDP_SETUP_TIMEOUT_SHORT, 0,
++		eloop_deplete_timeout(nan_peer_setup_timeout(nan, peer,
++					NAN_NDP_SETUP_TIMEOUT_SHORT), 0,
+ 				      nan_peer_state_timeout, nan, peer);
+ 		return true;
+ 	}
+@@ -2601,10 +2706,12 @@ static bool nan_retry_open_ndp_tx(struct nan_data *nan, struct nan_peer *peer,
+ 		   MACSTR, subtype, MAC2STR(peer->nmi_addr));
+ 	ret = nan_action_send(nan, peer, subtype);
+ 	if (ret && request)
+-		eloop_deplete_timeout(NAN_NDP_SETUP_TIMEOUT_SHORT, 0,
++		eloop_deplete_timeout(nan_peer_setup_timeout(nan, peer,
++					NAN_NDP_SETUP_TIMEOUT_SHORT), 0,
+ 				      nan_peer_state_timeout, nan, peer);
+ 	else if (!ret && !request)
+-		eloop_replenish_timeout(NAN_NDP_SETUP_TIMEOUT_SHORT, 0,
++		eloop_replenish_timeout(nan_peer_setup_timeout(nan, peer,
++					NAN_NDP_SETUP_TIMEOUT_SHORT), 0,
+ 					nan_peer_state_timeout, nan, peer);
+ 	return true;
+ }
+@@ -2641,16 +2748,11 @@ int nan_tx_status(struct nan_data *nan, const u8 *dst, const u8 *data,
+ 
+ 	subtype = mgmt->u.action.u.naf.subtype;
+ 
+-	/* Resend an unacknowledged open setup frame once before treating it
+-	 * as sent. */
++	/* Resend an unacknowledged open setup frame, then in a discovery window,
++	 * before treating it as sent. */
+ 	if (!acked && peer->ndp_setup.ndp && !peer->ndp_setup.sec.present &&
+ 	    peer->ndp_setup.status != NAN_NDP_STATUS_REJECTED &&
+-	    ((subtype == NAN_SUBTYPE_DATA_PATH_REQUEST &&
+-	      peer->ndp_setup.state == NAN_NDP_STATE_START) ||
+-	     (subtype == NAN_SUBTYPE_DATA_PATH_RESPONSE &&
+-	      peer->ndp_setup.state == NAN_NDP_STATE_REQ_RECV) ||
+-	     (subtype == NAN_SUBTYPE_DATA_PATH_CONFIRM &&
+-	      peer->ndp_setup.state == NAN_NDP_STATE_RES_RECV)) &&
++	    nan_open_tx_expected(&peer->ndp_setup, subtype) &&
+ 	    nan_retry_open_ndp_tx(nan, peer, mgmt, data_len, subtype))
+ 		return 0;
+ 
+@@ -2818,6 +2920,16 @@ int nan_handle_ndp_setup(struct nan_data *nan, struct nan_ndp_params *params)
+ 		ret = nan_ndp_term_req(nan, peer, &params->ndp_id);
+ 		if (ret)
+ 			return ret;
++		/* No data path still needs the shared peer schedule once the
++		 * last established NDP is being closed. Use the same discovery
++		 * windows that delivered its open management handshake. */
++		if (peer->ndp_setup.ndp && peer->ndp_setup.ndp->connected &&
++		    peer->ndp_setup.ndp->discovery_window_setup &&
++		    dl_list_empty(&peer->ndps) &&
++		    !(peer->pairing.flags & NAN_PAIRING_FLAG_PAIRED)) {
++			wpa_printf(MSG_DEBUG, "NAN: Close last open NDP in discovery windows");
++			nan_configure_peer_schedule(nan, peer, &nan->sched);
++		}
+ 		break;
+ 	default:
+ 		wpa_printf(MSG_DEBUG, "NAN: Unsupported NDP setup type=%u",
+diff --git a/src/nan/nan.h b/src/nan/nan.h
+index c8a0594..b7635cc 100644
+--- a/src/nan/nan.h
++++ b/src/nan/nan.h
+@@ -448,6 +448,9 @@ struct nan_config {
+ 	void *cb_ctx;
+ 	u8 nmi_addr[ETH_ALEN];
+ 
++	/* The driver reports each discovery window (nan_ndp_next_dw()) */
++	bool dw_notif;
++
+ 	struct nan_device_capabilities dev_capa;
+ 
+ 	/* Wi-Fi Aware spec v4.0, Table 141 (Capability Info field) */
+@@ -873,6 +876,7 @@ int nan_ndp_requested_gtk_csid(struct nan_data *nan,
+ int nan_set_mgmt_group_cipher(struct nan_data *nan, int cipher);
+ int nan_set_beacon_prot(struct nan_data *nan, bool enable);
+ int nan_set_max_ndl_idle_period(struct nan_data *nan, u16 max_idle_period);
++void nan_ndp_next_dw(struct nan_data *nan, unsigned int freq);
+ bool nan_has_active_ndp(struct nan_data *nan);
+ int nan_get_status(struct nan_data *nan, char *buf, size_t buflen);
+ int nan_peer_dump_ndps_to_buf(struct nan_data *nan, const u8 *addr,
+diff --git a/src/nan/nan_i.h b/src/nan/nan_i.h
+index 83105db..e05f996 100644
+--- a/src/nan/nan_i.h
++++ b/src/nan/nan_i.h
+@@ -154,6 +154,7 @@ struct nan_ndp {
+ 	struct nan_peer *peer;
+ 	bool initiator;
+ 	bool connected;
++	bool discovery_window_setup;
+ 	u8 ndp_id;
+ 	u8 init_ndi[ETH_ALEN];
+ 	u8 resp_ndi[ETH_ALEN];
+@@ -195,6 +196,8 @@ struct nan_ndp_setup {
+ 	bool conf_req;
+ 	bool retried_open_request;
+ 	bool retried_open_tx;
++	u8 pending_dw_subtype;
++	u8 last_dw_subtype;
+ 	enum nan_reason reason;
+ 	u8 *ssi;
+ 	u16 ssi_len;
+@@ -611,6 +614,7 @@ struct nan_data {
+ 	struct nan_config *cfg;
+ 	u8 nan_started:1;
+ 	u8 sched_update_pending:1;
++	u8 dw_retry_pending:1;
+ 	struct dl_list peer_list;
+ 
+ 	u8 ndp_id_counter;
+diff --git a/src/nan/nan_module_test_cases.c b/src/nan/nan_module_test_cases.c
+index d420d48..85fd312 100644
+--- a/src/nan/nan_module_test_cases.c
++++ b/src/nan/nan_module_test_cases.c
+@@ -788,10 +788,11 @@ static struct nan_test_case three_ndps_deacreasing_security = {
+ 
+ 
+ static struct nan_test_case open_ndp_lost_frames = {
+-	.name = "Open NDP after a lost Request, Response and Confirm",
+-	.lose_request = 1,
+-	.lose_response = 1,
+-	.lose_confirm = 1,
++	.name = "Open NDP after two lost Requests, Responses and Confirms",
++	.lose_request = 2,
++	.lose_response = 2,
++	.lose_confirm = 2,
++	.expected_dw_retries = 3,
+ 	.pub_conf = {
+ 		.schedule_cb = nan_test_schedule_cb_all_ndc,
+ 		.get_chans_cb = nan_test_get_chans_default,
+@@ -827,8 +828,9 @@ static struct nan_test_case open_ndp_lost_frames = {
+ 
+ static struct nan_test_case confirm_ack_lost = {
+ 	.name = "Open NDP when every Confirm arrives but its ACK is lost",
+-	.lose_confirm = 2,
++	.lose_confirm = 3,
+ 	.deliver_lost = true,
++	.expected_dw_retries = 1,
+ 	.pub_conf = {
+ 		.schedule_cb = nan_test_schedule_cb_all_ndc,
+ 		.get_chans_cb = nan_test_get_chans_default,
+@@ -900,6 +902,45 @@ static struct nan_test_case late_request_resend = {
+ 	}
+ };
+ 
++static struct nan_test_case open_ndp_no_dw_notif = {
++	.name = "Open NDP without discovery window events retries at once",
++	.lose_request = 1,
++	.lose_response = 1,
++	.lose_confirm = 1,
++	.no_dw_notif = true,
++	.pub_conf = {
++		.schedule_cb = nan_test_schedule_cb_all_ndc,
++		.get_chans_cb = nan_test_get_chans_default,
++		.n_ndps = 1,
++		.ndp_confs = {
++			{
++				.accept_request = 1,
++				.term_once_connected = 0,
++				.expected_result =
++					NAN_TEST_NDP_NOTIFY_CONNECTED,
++			},
++		},
++		.pot_avail = {
++			0x12, 0x0a, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00,
++			0xba, 0x02, 0x20, 0x02, 0x04
++		},
++		.pot_avail_len = 13,
++	},
++	.sub_conf = {
++		.schedule_cb = nan_test_schedule_cb_all_no_ndc,
++		.get_chans_cb = nan_test_get_chans_default,
++		.n_ndps = 1,
++		.ndp_confs = {
++			{
++				.accept_request = 1,
++				.term_once_connected = 1,
++				.expected_result =
++					NAN_TEST_NDP_NOTIFY_CONNECTED,
++			},
++		},
++	}
++};
++
+ 
+ static const struct nan_test_case *g_nan_test_cases[] = {
+ 	&three_way_ndp_two_way_ndl_chan_149,
+@@ -918,6 +959,7 @@ static const struct nan_test_case *g_nan_test_cases[] = {
+ 	&open_ndp_lost_frames,
+ 	&confirm_ack_lost,
+ 	&late_request_resend,
++	&open_ndp_no_dw_notif,
+ 	NULL
+ };
+ 
+diff --git a/src/nan/nan_module_tests.c b/src/nan/nan_module_tests.c
+index 0e7f526..15a274c 100644
+--- a/src/nan/nan_module_tests.c
++++ b/src/nan/nan_module_tests.c
+@@ -100,6 +100,9 @@ struct nan_test_global {
+ 	unsigned int disconnects;
+ 	u8 requests_sent;
+ 	unsigned int requests_notified;
++	unsigned int dw_retries;
++	unsigned int dw_setups;
++	bool no_dw_notif;
+ };
+ 
+ #define DEV_NOT_INIT_ERR(_dev)                                        \
+@@ -631,6 +634,14 @@ static int nan_test_ndp_connected_cb(void *ctx,
+ 
+ 	nan_peer_get_schedule_info(dev->nan, params->ndp_id.peer_nmi, &sched);
+ 	nan_peer_get_pot_avail(dev->nan, params->ndp_id.peer_nmi, &pot);
++	{
++		struct nan_peer *peer = nan_get_peer(dev->nan,
++						     params->ndp_id.peer_nmi);
++
++		if (peer && peer->ndp_setup.ndp &&
++		    peer->ndp_setup.ndp->discovery_window_setup)
++			dev->global->dw_setups++;
++	}
+ 
+ 	if (nan_peer_get_tk(dev->nan, params->ndp_id.peer_nmi,
+ 			    params->peer_ndi, params->local_ndi,
+@@ -722,6 +733,29 @@ static int nan_test_send_naf_cb_action(struct nan_device *dev, void *ctx)
+ }
+ 
+ 
++/**
++ * nan_test_dw_action - NAN test action for the next discovery windows
++ * @dev: NAN device
++ * @ctx: Unused
++ */
++static int nan_test_dw_action(struct nan_device *dev, void *ctx)
++{
++	DEV_NOT_INIT_ERR(dev);
++
++	if (!dev->nan->dw_retry_pending)
++		return 0;
++	/* Only a 2.4 GHz window carries the retry */
++	nan_ndp_next_dw(dev->nan, 5745);
++	if (!dev->nan->dw_retry_pending)
++		return -1;
++	nan_ndp_next_dw(dev->nan, 2437);
++	if (dev->nan->dw_retry_pending)
++		return -1;
++	dev->global->dw_retries++;
++	return 0;
++}
++
++
+ /**
+  * nan_test_tx_status_action - NAN test action to send Tx status to a device
+  * @dev: NAN device
+@@ -740,6 +774,10 @@ static int nan_test_tx_status_action(struct nan_device *dev, void *ctx)
+ 			    wpabuf_head(tx_status->data),
+ 			    wpabuf_len(tx_status->data), tx_status->acked);
+ 
++	/* The next discovery window comes after the frames already queued */
++	if (!tx_status->acked && dev->nan->dw_retry_pending &&
++	    !nan_test_add_action(dev->global, dev, nan_test_dw_action, NULL))
++		ret = -1;
+ 	wpabuf_free((struct wpabuf *)tx_status->data);
+ 	os_free(tx_status);
+ 	return ret;
+@@ -959,6 +997,7 @@ static int nan_test_dev_init(struct nan_device *dev)
+ 	os_memset(&nan, 0, sizeof(nan));
+ 	os_memcpy(nan.nmi_addr, dev->nmi, ETH_ALEN);
+ 	nan.cb_ctx = dev;
++	nan.dw_notif = !dev->global->no_dw_notif;
+ 
+ 	nan.start = nan_test_start_cb;
+ 	nan.update_config = nan_test_update_cb;
+@@ -1342,6 +1381,7 @@ static int nan_test_run(void)
+ 		global.lose_confirm = curr_tc->lose_confirm;
+ 		global.deliver_lost = curr_tc->deliver_lost;
+ 		global.late_request = curr_tc->late_request;
++		global.no_dw_notif = curr_tc->no_dw_notif;
+ 		sub = nan_test_ndp_setup(&global,
+ 					 &curr_tc->pub_conf,
+ 					 &curr_tc->sub_conf);
+@@ -1395,6 +1435,11 @@ static int nan_test_run(void)
+ 			}
+ 		}
+ 
++		failed |= global.dw_retries != curr_tc->expected_dw_retries;
++		if (curr_tc->no_dw_notif)
++			failed |= global.dw_setups != 0;
++		if (curr_tc->expected_dw_retries)
++			failed |= global.dw_setups == 0;
+ 		if (curr_tc->late_request)
+ 			failed |= global.requests_notified != 1 ||
+ 				!dl_list_empty(&global.held);
+diff --git a/src/nan/nan_module_tests.h b/src/nan/nan_module_tests.h
+index 17d0dbc..bd971f4 100644
+--- a/src/nan/nan_module_tests.h
++++ b/src/nan/nan_module_tests.h
+@@ -130,6 +130,8 @@ struct nan_device {
+  * @lose_confirm: Report this many Confirms as unacknowledged
+  * @deliver_lost: Deliver the unacknowledged frames anyway (lost ACK)
+  * @late_request: Hold the Nth Request sent until the setup completes
++ * @no_dw_notif: The driver does not report discovery windows
++ * @expected_dw_retries: Discovery window retries the losses must cause
+  */
+ struct nan_test_case {
+ 	const char *name;
+@@ -140,6 +142,8 @@ struct nan_test_case {
+ 	u8 lose_confirm;
+ 	bool deliver_lost;
+ 	u8 late_request;
++	bool no_dw_notif;
++	u8 expected_dw_retries;
+ };
+ 
+ const struct nan_test_case * nan_test_case_get_next(void);
+diff --git a/wpa_supplicant/nan_supplicant.c b/wpa_supplicant/nan_supplicant.c
+index 48f190b..f644f09 100644
+--- a/wpa_supplicant/nan_supplicant.c
++++ b/wpa_supplicant/nan_supplicant.c
+@@ -1321,6 +1321,9 @@ int wpas_nan_init(struct wpa_supplicant *wpa_s)
+ 	os_memset(&nan, 0, sizeof(nan));
+ 	nan.cb_ctx = wpa_s;
+ 	os_memcpy(nan.nmi_addr, wpa_s->own_addr, ETH_ALEN);
++	/* Same condition that enables the driver's DW notifications */
++	nan.dw_notif = !!(wpa_s->nan_capa.drv_flags &
++			  WPA_DRIVER_FLAGS_NAN_SUPPORT_USERSPACE_DE);
+ 
+ 	nan.start = wpas_nan_start_cb;
+ 	nan.stop = wpas_nan_stop_cb;
+@@ -3753,6 +3756,7 @@ void wpas_nan_next_dw(struct wpa_supplicant *wpa_s, u32 freq)
+ 		return;
+ 
+ 	wpa_printf(MSG_DEBUG, "NAN: Next DW notification freq=%d", freq);
++	nan_ndp_next_dw(wpa_s->nan, freq);
+ 	nan_de_dw_trigger(wpa_s->nan_de, freq);
+ }
+ 

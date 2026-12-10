@@ -1,0 +1,152 @@
+From: Wendy Labs <engineering@wendy.dev>
+Subject: [PATCH] NAN: keep the active schedule when it would not change
+
+Upstream-Status: Pending
+
+Setting the schedule that is already active still sent the driver a new
+schedule. With an NDP up that became a deferred update, and the BE202
+firmware has asserted during live schedule changes. Compare the parsed
+schedule with the active one and leave the radio alone when nothing
+changed. A new keep_active flag also keeps any active schedule, so a
+default can be requested without replacing a shared radio's schedule.
+CDW overwrite flags still apply.
+
+After a failed deferred update the kernel may already run the new
+schedule, so the next request for that map is always sent.
+
+diff --git a/wpa_supplicant/nan_supplicant.c b/wpa_supplicant/nan_supplicant.c
+index 677fc27..b958f8c 100644
+--- a/wpa_supplicant/nan_supplicant.c
++++ b/wpa_supplicant/nan_supplicant.c
+@@ -191,6 +191,7 @@ static void wpas_nan_stop_cb(void *ctx)
+ 			wpa_drv_nan_config_schedule(wpa_s, i + 1, NULL);
+ 			clear_sched_config(&wpa_s->nan_sched[i]);
+ 		}
++		wpa_s->nan_sched_unconfirmed[i] = false;
+ 	}
+ 
+ 	wpa_drv_nan_stop(wpa_s);
+@@ -2112,7 +2113,36 @@ static void wpas_nan_update_local_schedule(struct wpa_supplicant *wpa_s)
+ }
+ 
+ 
+-/* Parse format NAN_SCHED_CONFIG_MAP map_id=<id> [freq:bitmap_hex]..
++static bool nan_sched_config_equal(const struct nan_schedule_config *a,
++				   const struct nan_schedule_config *b)
++{
++	int i;
++
++	if (a->num_channels != b->num_channels)
++		return false;
++
++	for (i = 0; i < a->num_channels; i++) {
++		const struct nan_schedule_channel *x = &a->channels[i];
++		const struct nan_schedule_channel *y = &b->channels[i];
++
++		if (x->freq != y->freq || x->center_freq1 != y->center_freq1 ||
++		    x->center_freq2 != y->center_freq2 ||
++		    x->bandwidth != y->bandwidth || x->rx_nss != y->rx_nss ||
++		    os_memcmp(x->chan_entry, y->chan_entry,
++			      sizeof(x->chan_entry)) ||
++		    !x->time_bitmap || !y->time_bitmap ||
++		    wpabuf_len(x->time_bitmap) != wpabuf_len(y->time_bitmap) ||
++		    os_memcmp(wpabuf_head(x->time_bitmap),
++			      wpabuf_head(y->time_bitmap),
++			      wpabuf_len(x->time_bitmap)))
++			return false;
++	}
++
++	return true;
++}
++
++
++/* Parse format NAN_SCHED_CONFIG_MAP map_id=<id> [freq:bitmap_hex].. [keep_active]
+  * If no bitmaps provided - clear the map */
+ int wpas_nan_sched_config_map(struct wpa_supplicant *wpa_s, const char *cmd)
+ {
+@@ -2127,6 +2157,7 @@ int wpas_nan_sched_config_map(struct wpa_supplicant *wpa_s, const char *cmd)
+ 	struct bitfield *bf_total;
+ 	unsigned int expected_bitmap_len;
+ 	bool cdw_overwrite_2g = false, cdw_overwrite_5g = false;
++	bool keep_active = false;
+ 
+ 	if (!wpas_nan_ndp_allowed(wpa_s))
+ 		return -1;
+@@ -2175,6 +2206,7 @@ int wpas_nan_sched_config_map(struct wpa_supplicant *wpa_s, const char *cmd)
+ 		ret = wpa_drv_nan_config_schedule(wpa_s, map_id, sched_cfg);
+ 		if (!ret) {
+ 			clear_sched_config(&wpa_s->nan_sched[map_id - 1]);
++			wpa_s->nan_sched_unconfirmed[map_id - 1] = false;
+ 			wpas_nan_update_local_schedule(wpa_s);
+ 		}
+ 
+@@ -2211,6 +2243,11 @@ int wpas_nan_sched_config_map(struct wpa_supplicant *wpa_s, const char *cmd)
+ 			cdw_overwrite_2g = true;
+ 			continue;
+ 		}
++		if (os_strcmp(token, "keep_active") == 0) {
++			/* Only set a schedule where none is running */
++			keep_active = true;
++			continue;
++		}
+ 		if (os_strcmp(token, "cdw_overwrite_high_band") == 0) {
+ 			cdw_overwrite_5g = true;
+ 			continue;
+@@ -2331,6 +2368,22 @@ int wpas_nan_sched_config_map(struct wpa_supplicant *wpa_s, const char *cmd)
+ 		}
+ 	}
+ 
++	/* The same schedule again would still reach the firmware as an update,
++	 * deferred while an NDP is up. Keep the active schedule instead. */
++	if (sched_cfg->num_channels && !wpa_s->nan_sched_unconfirmed[map_id - 1] &&
++	    ((keep_active && wpa_s->nan_sched[map_id - 1].num_channels) ||
++	     nan_sched_config_equal(sched_cfg, &wpa_s->nan_sched[map_id - 1]))) {
++		wpa_printf(MSG_DEBUG, "NAN: Keep the active schedule for map_id %d",
++			   map_id);
++		clear_sched_config(sched_cfg);
++		if (cdw_overwrite_2g || cdw_overwrite_5g)
++			nan_set_cdw_overwrite(wpa_s->nan,
++					      cdw_overwrite_2g ? map_id : -1,
++					      cdw_overwrite_5g ? map_id : -1);
++		ret = 0;
++		goto out;
++	}
++
+ 	sched_cfg->avail_attr = wpabuf_alloc(NAN_AVAIL_ATTR_MAX_LEN);
+ 	if (!sched_cfg->avail_attr) {
+ 		wpa_printf(MSG_INFO,
+@@ -2384,6 +2437,7 @@ int wpas_nan_sched_config_map(struct wpa_supplicant *wpa_s, const char *cmd)
+ 
+ 	if (!sched_cfg->deferred) {
+ 		/* Store the configured schedule */
++		wpa_s->nan_sched_unconfirmed[map_id - 1] = false;
+ 		wpa_s->schedule_sequence_id++;
+ 		clear_sched_config(&wpa_s->nan_sched[map_id - 1]);
+ 		os_memcpy(&wpa_s->nan_sched[map_id - 1], sched_cfg,
+@@ -3785,10 +3839,13 @@ void wpas_nan_sched_update_done(struct wpa_supplicant *wpa_s,
+ 
+ 	if (!success) {
+ 		clear_sched_config(&wpa_s->nan_sched_update.sched);
++		/* The kernel may already run the new schedule */
++		wpa_s->nan_sched_unconfirmed[map_id - 1] = true;
+ 		wpa_printf(MSG_DEBUG, "NAN: Schedule update failed");
+ 		return;
+ 	}
+ 
++	wpa_s->nan_sched_unconfirmed[map_id - 1] = false;
+ 	clear_sched_config(&wpa_s->nan_sched[map_id - 1]);
+ 	os_memcpy(&wpa_s->nan_sched[map_id - 1],
+ 		  &wpa_s->nan_sched_update.sched,
+diff --git a/wpa_supplicant/wpa_supplicant_i.h b/wpa_supplicant/wpa_supplicant_i.h
+index cd76369..61c7d13 100644
+--- a/wpa_supplicant/wpa_supplicant_i.h
++++ b/wpa_supplicant/wpa_supplicant_i.h
+@@ -1744,6 +1744,8 @@ struct wpa_supplicant {
+ 	struct nan_cluster_config nan_cluster_config;
+ 	u8 schedule_sequence_id;
+ 	struct nan_schedule_config nan_sched[MAX_NAN_RADIOS];
++	/* A deferred update failed: the radio may not run nan_sched[] */
++	bool nan_sched_unconfirmed[MAX_NAN_RADIOS];
+ 	u16 nan_supported_csids;
+ 	struct nan_schedule_update {
+ 		struct nan_schedule_config sched;

@@ -49,6 +49,26 @@ SRC_URI:append:qcom-wendyos = " file://usb-peripherals.cfg"
 SRC_URI:append:iq-8275-evk-wendyos = " file://intel-be200.cfg file://0006-iwlwifi-mld-advertise-secure-nan.patch file://0007-iwlwifi-mld-update-nan-cluster.patch"
 SRC_URI:append:iq-9075-evk-wendyos = " file://intel-be200.cfg file://0006-iwlwifi-mld-advertise-secure-nan.patch file://0007-iwlwifi-mld-update-nan-cluster.patch"
 
+# NAN on the BE202, which both EVKs use: attach peer stations to newly active
+# links before configuring rate control, clear NAN group keys before removing
+# their stations, install a peer's schedule before its rates, and resend rates
+# only when their inputs change.
+SRC_URI:append:iq-8275-evk-wendyos = " file://0010-iwlwifi-mld-configure-tlc-after-nan-station-attach.patch file://0011-iwlwifi-mld-remove-nan-keys-before-stations.patch"
+SRC_URI:append:iq-9075-evk-wendyos = " file://0010-iwlwifi-mld-configure-tlc-after-nan-station-attach.patch file://0011-iwlwifi-mld-remove-nan-keys-before-stations.patch"
+SRC_URI:append:iq-8275-evk-wendyos = " file://0012-iwlwifi-mld-set-nan-peer-schedule-before-tlc.patch file://0013-wifi-preserve-nan-peer-rates-on-slot-updates.patch"
+SRC_URI:append:iq-9075-evk-wendyos = " file://0012-iwlwifi-mld-set-nan-peer-schedule-before-tlc.patch file://0013-wifi-preserve-nan-peer-rates-on-slot-updates.patch"
+# IQ9 only: a workaround whose cause is unknown, measured only on IQ9.
+SRC_URI:append:iq-9075-evk-wendyos = " file://0014-iwlwifi-mld-order-NAN-TLC-by-width.patch"
+# A NAN link has no BSS channel: size its A-MSDUs without warning on each update.
+SRC_URI:append:iq-8275-evk-wendyos = " file://0015-iwlwifi-mld-size-NAN-aggregates-for-scheduled-PHYs.patch"
+SRC_URI:append:iq-9075-evk-wendyos = " file://0015-iwlwifi-mld-size-NAN-aggregates-for-scheduled-PHYs.patch"
+# arm64 could read stale RX descriptors ("Invalid rxb from HW") and restart the firmware.
+SRC_URI:append:iq-8275-evk-wendyos = " file://0016-iwlwifi-pcie-order-RX-reads-after-the-write-pointer.patch"
+SRC_URI:append:iq-9075-evk-wendyos = " file://0016-iwlwifi-pcie-order-RX-reads-after-the-write-pointer.patch"
+# Tell user space when the firmware fails a deferred NAN schedule update.
+SRC_URI:append:iq-8275-evk-wendyos = " file://0017-iwlwifi-mld-report-failed-deferred-NAN-schedule-updates.patch"
+SRC_URI:append:iq-9075-evk-wendyos = " file://0017-iwlwifi-mld-report-failed-deferred-NAN-schedule-updates.patch"
+
 # IQ8's M.2 Bluetooth USB path needs the internal hub selected and enabled;
 # the external USB1 host connector also needs its Type-C controller and VBUS.
 SRC_URI:append:iq-8275-evk-wendyos = " file://0005-arm64-dts-monaco-evk-enable-m2-usb-bluetooth.patch file://0008-arm64-dts-monaco-evk-enable-usb1-host-port.patch"

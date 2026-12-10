@@ -1,0 +1,174 @@
+From: Wendy Labs <engineering@wendy.dev>
+Subject: [PATCH] NAN: refresh idle peer schedules after a restart
+
+Upstream-Status: Pending
+
+IQ9 keeps its NAN management address when rebooted but restarts its
+availability and unaligned schedule sequences. Peers then keep a stale
+schedule if they saw a higher sequence before the reboot.
+
+Keep the sequence checks while a peer has a data path or is negotiating
+one. When the peer is idle, let a valid advertisement replace its cached
+availability and unaligned schedule. Test that older values are ignored
+during setup and accepted once the peer is idle.
+
+diff --git a/src/nan/nan.c b/src/nan/nan.c
+index bc641c5..959e912 100644
+--- a/src/nan/nan.c
++++ b/src/nan/nan.c
+@@ -1132,6 +1132,13 @@ static void nan_merge_peer_info(struct nan_data *nan, struct nan_peer *peer,
+ }
+ 
+ 
++/* An NDP or a setup in progress depends on the cached peer schedule. */
++static bool nan_peer_schedule_in_use(const struct nan_peer *peer)
++{
++	return !dl_list_empty(&peer->ndps) || peer->ndp_setup.ndp;
++}
++
++
+ static int nan_avail_info(struct nan_data *nan, struct nan_peer *peer,
+ 			  struct nan_attrs *attrs, struct nan_peer_info *info)
+ {
+@@ -1145,12 +1152,15 @@ static int nan_avail_info(struct nan_data *nan, struct nan_peer *peer,
+ 	avail_attr = (const struct nan_avail *) attr->ptr;
+ 
+ 	/*
+-	 * The sequence ID may wrap around, so if the received sequence iD is
+-	 * much smaller than the sequence ID of the last update, assume it has
+-	 * wrapped around and accept the new schedule. Otherwise, ignore it as
+-	 * an old schedule.
++	 * A peer can restart NAN with the same NMI and advertise a fresh
++	 * schedule under a reused sequence ID. Keep sequence ordering while
++	 * an NDP uses the cached schedule. Once all paths and setup are gone,
++	 * let the next valid advertisement refresh it.
++	 *
++	 * A much lower sequence ID still counts as wraparound.
+ 	 */
+-	if (!dl_list_empty(&peer->info.avail_entries) &&
++	if (nan_peer_schedule_in_use(peer) &&
++	    !dl_list_empty(&peer->info.avail_entries) &&
+ 	    peer->info.seq_id >= avail_attr->seq_id &&
+ 	    peer->info.seq_id - avail_attr->seq_id < 128) {
+ 		wpa_printf(MSG_DEBUG,
+@@ -1288,7 +1298,7 @@ static void nan_parse_peer_elem_container(struct nan_data *nan,
+ 
+ static int nan_parse_peer_ulw(const struct nan_attrs *attrs,
+ 			      const struct nan_peer_info *cur_info,
+-			      struct nan_peer_info *info)
++			      struct nan_peer_info *info, bool keep_order)
+ {
+ 	struct nan_ulw_entry *cur;
+ 	struct nan_attrs_entry *attr;
+@@ -1298,9 +1308,12 @@ static int nan_parse_peer_ulw(const struct nan_attrs *attrs,
+ 	if (dl_list_empty(&attrs->ulw))
+ 		return 0;
+ 
++	/* Like availability, an idle peer may have restarted its sequence */
+ 	dl_list_for_each(cur, &cur_info->ulw, struct nan_ulw_entry, list) {
+ 		const struct nan_unaligned_sched *ulw;
+ 
++		if (!keep_order)
++			break;
+ 		ulw = (const struct nan_unaligned_sched *) cur->data;
+ 		if (!max_seq_id_valid || ulw->seq_id > max_seq_id) {
+ 			max_seq_id = ulw->seq_id;
+@@ -1424,7 +1437,8 @@ int nan_parse_device_attrs(struct nan_data *nan, struct nan_peer *peer,
+ 		goto out;
+ 	}
+ 
+-	if (nan_parse_peer_ulw(&attrs, &peer->info, &info)) {
++	if (nan_parse_peer_ulw(&attrs, &peer->info, &info,
++			       nan_peer_schedule_in_use(peer))) {
+ 		ret = -1;
+ 		goto out;
+ 	}
+diff --git a/src/nan/nan_module_tests.c b/src/nan/nan_module_tests.c
+index 3aa451a..d468eb7 100644
+--- a/src/nan/nan_module_tests.c
++++ b/src/nan/nan_module_tests.c
+@@ -1224,6 +1224,62 @@ static int nan_test_iteration_done(struct nan_test_global *global)
+ }
+ 
+ 
++static int nan_test_peer_ulw_seq(struct nan_peer *peer)
++{
++	struct nan_ulw_entry *entry;
++
++	entry = dl_list_first(&peer->info.ulw, struct nan_ulw_entry, list);
++	if (!entry)
++		return -1;
++	return ((const struct nan_unaligned_sched *) entry->data)->seq_id;
++}
++
++
++static int nan_test_refresh_restarted_peer(struct nan_device *sub)
++{
++	/* Availability and Unaligned Schedule attributes, as discovery sends
++	 * them. The sequence IDs are at offsets 3 and 19. */
++	u8 attrs[] = {
++		0x12, 0x0c, 0x00, 0x02, 0x20, 0x00, 0x07, 0x00,
++		0x1a, 0x00, 0x11, 0x51, 0xff, 0x07, 0x00,
++		0x17, 0x10, 0x00, 0x01, 0x05, 0x00, 0x00, 0x00,
++		0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x04, 0x00,
++		0x00, 0xff, 0x00,
++	};
++	struct nan_peer *peer = nan_get_peer(sub->nan, g_pub_nmi);
++	struct nan_ndp *pending;
++	int ret;
++
++	if (!peer ||
++	    nan_parse_device_attrs(sub->nan, peer, attrs, sizeof(attrs)) ||
++	    peer->info.seq_id != 2 || nan_test_peer_ulw_seq(peer) != 5)
++		return -1;
++
++	/* Older advertisements must still be ignored during setup. */
++	attrs[3] = 1;
++	attrs[19] = 1;
++	pending = os_zalloc(sizeof(*pending));
++	if (!pending)
++		return -1;
++	peer->ndp_setup.ndp = pending;
++	ret = nan_parse_device_attrs(sub->nan, peer, attrs, sizeof(attrs));
++	if (peer->ndp_setup.ndp != pending)
++		return -1;
++	peer->ndp_setup.ndp = NULL;
++	os_free(pending);
++	if (ret || peer->info.seq_id != 2 || nan_test_peer_ulw_seq(peer) != 5)
++		return -1;
++
++	/* An idle peer can reboot with its sequence IDs reset. */
++	if (nan_parse_device_attrs(sub->nan, peer, attrs, sizeof(attrs)) ||
++	    peer->info.seq_id != 1 || nan_test_peer_ulw_seq(peer) != 1)
++		return -1;
++
++	wpa_printf(MSG_INFO, "NAN restarted peer availability regression: PASS");
++	return 0;
++}
++
++
+ /**
+  * nan_test_run - Run the NAN tests
+  * Iterates over all tests cases and for each test case initializes the global
+@@ -1234,6 +1290,7 @@ static int nan_test_run(void)
+ 	struct nan_test_global global;
+ 	const struct nan_test_case *curr_tc;
+ 	bool all_failed = false;
++	bool restarted_peer_tested = false;
+ 
+ 	while ((curr_tc = nan_test_case_get_next())) {
+ 		struct nan_device *sub;
+@@ -1258,6 +1315,13 @@ static int nan_test_run(void)
+ 			failed = true;
+ 			continue;
+ 		}
++		if (!restarted_peer_tested) {
++			if (nan_test_refresh_restarted_peer(sub)) {
++				nan_test_global_deinit(&global);
++				return -1;
++			}
++			restarted_peer_tested = true;
++		}
+ 
+ 		for (i = 0; i < sub->conf->n_ndps; i++) {
+ 			int ret = nan_test_ndp_request(sub, g_pub_nmi);
