@@ -11,9 +11,10 @@ DESCRIPTION = "Owns the whole life of the /data device up to the mount: naming i
     partition to fill the disk and makes sure a plain one carries a filesystem \
     the kernel can mount; root-disk-part, which names the partition called data \
     on the disk / is mounted from, so the rules and the resolver never pick a \
-    second disk's /data; a rule that uses the same check to give the /config \
-    partition on that disk the /dev/wendyos/config link; the online resize2fs \
-    that finishes the grow after the mount; and the data.mount drop-in that \
+    second disk's /data; rules that use the same check to give the /config \
+    and /boot partitions on that disk the /dev/wendyos/config and \
+    /dev/wendyos/boot links; the online resize2fs that finishes the grow \
+    after the mount; and the data.mount drop-in that \
     keeps the mount out of the way while a conversion runs. All of it ships on \
     every board, so it cannot live in data-crypt, which is installed only when \
     WENDYOS_DATA_ENCRYPTED is 1, nor in wendyos-data-setup, which the x86, RPi \
@@ -21,9 +22,13 @@ DESCRIPTION = "Owns the whole life of the /data device up to the mount: naming i
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
+# 99-wendyos-boot.rules ships on every board. It acts only on a GPT partition
+# named "boot" on the disk / is mounted from, so on a board without one
+# (Jetson, Qualcomm, the Pi 3 with its MBR) it never matches.
 SRC_URI = " \
     file://99-wendyos-data.rules \
     file://99-wendyos-config.rules \
+    file://99-wendyos-boot.rules \
     file://wendyos-data.sh \
     file://root-disk-part \
     file://wendyos-data.service \
@@ -44,12 +49,6 @@ SRC_URI:append:raspberrypi3-64 = " \
     file://10-device-mbr.conf \
     "
 
-# Only the GPT Pi and Rockchip fstabs mount /boot through the /dev/wendyos/boot
-# link, so no other board ships its rule. On the Pi 3 (MBR, no names) it never
-# matches.
-SRC_URI:append:rpi = " file://99-wendyos-boot.rules"
-SRC_URI:append:rockchip-wendyos = " file://99-wendyos-boot.rules"
-
 # The package contents differ per machine. Without this the package is shared
 # across every board of the same tune, and sstate could hand an rpi4/rpi5 build
 # the rpi3 variant, or the other way round.
@@ -69,6 +68,7 @@ do_install() {
     install -d ${D}${sysconfdir}/udev/rules.d
     install -m 0644 ${UNPACKDIR}/99-wendyos-data.rules ${D}${sysconfdir}/udev/rules.d/
     install -m 0644 ${UNPACKDIR}/99-wendyos-config.rules ${D}${sysconfdir}/udev/rules.d/
+    install -m 0644 ${UNPACKDIR}/99-wendyos-boot.rules ${D}${sysconfdir}/udev/rules.d/
 
     install -d ${D}${sbindir}
     install -m 0755 ${UNPACKDIR}/wendyos-data.sh ${D}${sbindir}/wendyos-data.sh
@@ -83,13 +83,6 @@ do_install() {
 
     install -d ${D}${systemd_system_unitdir}/wendyos-data.service.d
     install -m 0644 ${UNPACKDIR}/10-device.conf ${D}${systemd_system_unitdir}/wendyos-data.service.d/10-device.conf
-}
-
-do_install:append:rpi() {
-    install -m 0644 ${UNPACKDIR}/99-wendyos-boot.rules ${D}${sysconfdir}/udev/rules.d/
-}
-do_install:append:rockchip-wendyos() {
-    install -m 0644 ${UNPACKDIR}/99-wendyos-boot.rules ${D}${sysconfdir}/udev/rules.d/
 }
 
 do_install:append:raspberrypi3-64() {
@@ -108,6 +101,7 @@ do_install:append:raspberrypi3-64() {
 FILES:${PN} = " \
     ${sysconfdir}/udev/rules.d/99-wendyos-data.rules \
     ${sysconfdir}/udev/rules.d/99-wendyos-config.rules \
+    ${sysconfdir}/udev/rules.d/99-wendyos-boot.rules \
     ${sbindir}/wendyos-data.sh \
     ${sbindir}/root-disk-part \
     ${systemd_system_unitdir}/wendyos-data.service \
@@ -115,8 +109,6 @@ FILES:${PN} = " \
     ${systemd_system_unitdir}/data.mount.d/10-conversion.conf \
     ${systemd_system_unitdir}/wendyos-data.service.d/10-device.conf \
     "
-FILES:${PN}:append:rpi = " ${sysconfdir}/udev/rules.d/99-wendyos-boot.rules"
-FILES:${PN}:append:rockchip-wendyos = " ${sysconfdir}/udev/rules.d/99-wendyos-boot.rules"
 FILES:${PN}:append:raspberrypi3-64 = " \
     ${sysconfdir}/udev/rules.d/99-wendyos-data-mbr.rules \
     ${systemd_system_unitdir}/wendyos-data.service.d/10-device-mbr.conf \
@@ -166,12 +158,13 @@ FILES:${PN}:append:raspberrypi3-64 = " \
 #
 # util-linux-findmnt is for root-disk-part, which every /data lookup goes
 # through: the resolver, the alias rule in 99-wendyos-data.rules and
-# data-recovery-key. The /config link rule in 99-wendyos-config.rules uses it
-# too. findmnt is how it learns which device / is mounted from. busybox has no
-# findmnt, so nothing else can stand in for it. It usually arrives anyway, as
-# an RRECOMMENDS of the util-linux metapackage (see blkdiscard below), but
-# without it the GPT boards lose their links: neither /data nor /config
-# mounts, nor /boot on the Pi 4 and Pi 5, which then cannot take an update.
+# data-recovery-key. The /config and /boot link rules in 99-wendyos-config.rules
+# and 99-wendyos-boot.rules use it too. findmnt is how it learns which device /
+# is mounted from. busybox has no findmnt, so nothing else can stand in for it.
+# It usually arrives anyway, as an RRECOMMENDS of the util-linux metapackage
+# (see blkdiscard below), but without it the GPT boards lose their links:
+# neither /data nor /config mounts, nor /boot where fstab mounts it through
+# /dev/wendyos/boot, and the board then cannot take an update.
 # So it is declared rather than left to a recommendation.
 #
 # The crypt stack is deliberately NOT here. cryptsetup and systemd-crypt are

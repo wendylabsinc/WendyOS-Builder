@@ -1,5 +1,7 @@
 # Generic x86_64 PC image configuration.
 
+inherit wendyos-links-check
+
 # A/B rootfs sizing: image == slot == .wendy payload, pinned to one constant
 # (WENDYOS_ROOTFS_SIZE_KB:x86-wendyos) via floor==ceiling, so an OTA image can
 # never outgrow its fixed on-device slot. The matching --fixed-size rootfsA/
@@ -42,8 +44,8 @@ IMAGE_INSTALL:append = " \
 
 # A/B wic build: GPT + ext4 label tooling, and DO NOT let wic write an fstab. The
 # stock wic fstab update would bake a single "/" entry, wrong on the other slot;
-# the A/B fstab (x86-wendy-fstab, no "/" entry, LABEL mounts plus the
-# /dev/wendyos/data alias) is installed by base-files instead. Mirrors
+# the A/B fstab (x86-wendy-fstab, no "/" entry, mounts through the
+# /dev/wendyos links) is installed by base-files instead. Mirrors
 # rpi-image.inc.
 WIC_CREATE_EXTRA_ARGS ?= "--no-fstab-update"
 do_image_wic[depends] += " \

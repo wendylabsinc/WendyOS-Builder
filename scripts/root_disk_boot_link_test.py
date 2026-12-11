@@ -18,8 +18,10 @@ FSTABS = ROOT / "recipes-core/base-files/files"
 LINKS_CLASS = ROOT / "classes/wendyos-links-check.bbclass"
 # Every image recipe snippet whose fstab mounts /dev/wendyos links.
 LINK_IMAGES = (ROOT / "meta-rpi-extensions/recipes-core/images/wendyos-image.bbappend",
-               ROOT / "conf/distro/include/rockchip-image.inc")
-PI_RULES = ("99-wendyos-boot.rules", "99-wendyos-config.rules", "99-wendyos-data.rules")
+               ROOT / "conf/distro/include/rockchip-image.inc",
+               ROOT / "conf/distro/include/x86-image.inc",
+               ROOT / "conf/distro/include/vm-image.inc")
+LINK_RULES = ("99-wendyos-boot.rules", "99-wendyos-config.rules", "99-wendyos-data.rules")
 PI_PARTITIONS = ("boot", "config", "rootfsA", "rootfsB", "data")
 
 
@@ -106,6 +108,12 @@ class BootLinkTests(unittest.TestCase):
         self.assertEqual(self.boot_lines("rpi-wendy-fstab"),
                          [["/dev/wendyos/boot", "/boot", "vfat", "defaults,nofail", "0", "2"]])
 
+    def test_x86_and_vm_fstabs_mount_boot_through_the_link(self):
+        for fstab in ("x86-wendy-fstab", "vm-wendy-fstab"):
+            with self.subTest(fstab=fstab):
+                self.assertEqual(self.boot_lines(fstab),
+                                 [["/dev/wendyos/boot", "/boot", "vfat", "defaults,nofail", "0", "2"]])
+
     def test_mbr_pi_fstab_keeps_the_label(self):
         self.assertEqual(self.boot_lines("rpi-wendy-mbr-fstab"),
                          [["LABEL=boot", "/boot", "vfat", "defaults", "0", "2"]])
@@ -136,8 +144,14 @@ class FstabLinkCheckTests(unittest.TestCase):
         return {name: (FILES / name).read_text() for name in names}
 
     def test_shipped_pi_fstab_and_rules_pass(self):
-        result = self.run_check((FSTABS / "rpi-wendy-fstab").read_text(), self.shipped(*PI_RULES))
+        result = self.run_check((FSTABS / "rpi-wendy-fstab").read_text(), self.shipped(*LINK_RULES))
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_shipped_x86_and_vm_fstabs_and_rules_pass(self):
+        for fstab in ("x86-wendy-fstab", "vm-wendy-fstab"):
+            with self.subTest(fstab=fstab):
+                result = self.run_check((FSTABS / fstab).read_text(), self.shipped(*LINK_RULES))
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_missing_boot_rule_fails_the_build(self):
         result = self.run_check((FSTABS / "rpi-wendy-fstab").read_text(),
