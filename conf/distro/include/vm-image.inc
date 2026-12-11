@@ -17,6 +17,8 @@
 #                               meta-tpm is not layered. See vm-distro.inc.
 # create_lib64_compat is KEPT (below) — it is not NVIDIA-only in effect.
 
+inherit wendyos-links-check
+
 # A/B rootfs sizing: image == slot == .wendy payload, pinned to one constant via
 # floor==ceiling, so an OTA image can never outgrow its fixed on-device slot. The
 # VM machine overrides WENDYOS_ROOTFS_SIZE_KB:vm-wendyos from its own
@@ -43,8 +45,8 @@ IMAGE_INSTALL:append = " \
 
 # A/B wic build: GPT + ext4 label tooling, and DO NOT let wic write an fstab. The
 # stock wic fstab update would bake a single "/" entry, wrong on the other slot;
-# the A/B fstab (vm-wendy-fstab, no "/" entry, LABEL mounts plus the
-# /dev/wendyos/data alias) is installed by base-files instead. Mirrors
+# the A/B fstab (vm-wendy-fstab, no "/" entry, mounts through the
+# /dev/wendyos links) is installed by base-files instead. Mirrors
 # x86-image.inc / rpi-image.inc.
 WIC_CREATE_EXTRA_ARGS ?= "--no-fstab-update"
 do_image_wic[depends] += " \

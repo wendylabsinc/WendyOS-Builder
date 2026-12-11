@@ -16,8 +16,9 @@ SRC_URI:append = " \
 # "/" entry (GRUB names the slot on the kernel command line, root=PARTLABEL=, and
 # the kernel mounts it, or the initramfs when the kernel carries one), /boot stays
 # mounted so the grubenv connector can edit EFI/BOOT/grubenv, /boot is
-# referenced by LABEL, /config by the /dev/wendyos/config link and /data by the
-# /dev/wendyos/data alias, so there is nothing to substitute.
+# referenced by the /dev/wendyos/boot link, /config by the /dev/wendyos/config
+# link and /data by the /dev/wendyos/data alias, so there is nothing to
+# substitute.
 #
 # Installed unconditionally for the VM machines: it describes the disk layout, which
 # the wks always creates, so it is correct whether WENDYOS_OTA is "wendy" or "none".

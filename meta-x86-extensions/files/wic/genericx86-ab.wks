@@ -6,8 +6,8 @@
 # nothing names a device: GRUB takes its grub.cfg from the partition it was loaded
 # from (the grub-efi append file removes the disk search from oe-core's built-in
 # start config) and takes the slot by partition number on the same disk
-# (grubAB.cfg), the kernel gets root=PARTLABEL=, and the fstab mounts /boot by
-# LABEL and /config and /data by the udev links /dev/wendyos/config and
+# (grubAB.cfg), the kernel gets root=PARTLABEL=, and the fstab mounts /boot,
+# /config and /data by the udev links /dev/wendyos/boot, /dev/wendyos/config and
 # /dev/wendyos/data. Those pick the partition by GPT name on the disk / is mounted
 # from (the /data link points at the mapper once encrypted). So one image boots any
 # of those disks with no per-disk variant.
@@ -42,7 +42,8 @@ bootloader --ptable gpt --configfile="grubAB.cfg" --timeout=3
 # candidate whose type GUID is not this one -- it reported "Couldn't find EFI system
 # partition" on a correctly mounted /boot until this was added. oe-core's own
 # efi-uki-bootdisk.wks.in sets the same value. Deliberately no --part-name: the GPT
-# name stays "boot", and only the FAT label (--label) is what fstab mounts by.
+# name stays "boot", and the /dev/wendyos/boot link that fstab mounts matches
+# that name.
 part /boot --source bootimg_efi --sourceparams="loader=grub-efi,install-kernel-into-boot-dir=false" --ondisk sda --fstype=vfat --label boot --active --align 1024 --size 128M --part-type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
 part --ondisk sda --fstype=vfat --label config --align 1024 --size 256M
 part --source rootfs --ondisk sda --fstype=ext4 --label rootfsA --align 1024 --fixed-size ${WENDYOS_ROOTFS_SIZE_KB}K
