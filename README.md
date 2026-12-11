@@ -1,1320 +1,553 @@
 <p align="center">
-  <img src="docs/media/demo.gif" alt="WendyOS on NVIDIA Jetson" width="360">
+  <img src="docs/media/demo.gif" alt="WendyOS running on an NVIDIA Jetson" width="360">
 </p>
 
-# WendyOS
+<h1 align="center">WendyOS Builder</h1>
 
-This repository provides the meta-layer and build flow to build **WendyOS** — a Yocto-based embedded Linux distribution — across a broad range of ARM64 hardware:
-- **NVIDIA Jetson** Developer Kits — Orin Nano, AGX Orin, and AGX Thor
-- **Raspberry Pi** — Pi 3, Pi 4, and Pi 5 (SD card; the Pi 3/4 image also boots from a USB disk, the Pi 5 image from NVMe)
-- **Orange Pi** — Orange Pi 5 Pro (Rockchip RK3588S; microSD, eMMC or NVMe), see [docs/orange-pi-5-pro.md](docs/orange-pi-5-pro.md)
-- **Generic x86_64 PCs** (experimental UEFI/BIOS disk image)
+<p align="center">
+  The Yocto layer and build tooling for <b>WendyOS</b>, the Linux OS for Wendy edge devices and robots.
+</p>
 
-### Supported Hardware
+WendyOS is a small Linux for devices that run without a screen. It runs your
+apps in containers and updates itself safely: if an update goes wrong, the
+device rolls back on its own. You manage it with the
+[Wendy CLI](https://docs.wendy.dev/latest/). This repository builds WendyOS for
+every supported board, from Raspberry Pi to NVIDIA Jetson Thor.
 
-| Hardware | SoC | RAM | Board id (`BOARD=`) | Machine Config | Boot Device | OTA |
-|----------|-----|-----|---------------------|----------------|-------------|-----|
-| Jetson Orin Nano DevKit | Tegra234 | 8GB | `jetson-orin-nano` | `jetson-orin-nano-devkit-wendyos` | SD or NVMe | wendyos-update |
-| Jetson AGX Orin DevKit | Tegra234 | 64GB | `jetson-agx-orin` | `jetson-agx-orin-devkit-wendyos` | onboard eMMC or NVMe | wendyos-update |
-| Jetson AGX Thor DevKit | Tegra264 | 128GB | `jetson-agx-thor` | `jetson-agx-thor-devkit-nvme-wendyos` | NVMe | _(coming, wendyos-update)_ |
-| Raspberry Pi 3 (B/B+) | Broadcom BCM2837 | 1GB | `rpi3` | `raspberrypi3-64-wendyos` | SD or USB | wendyos-update |
-| Raspberry Pi 4 | Broadcom BCM2711 | 1–8GB | `rpi4` | `raspberrypi4-64-wendyos` | SD or USB | wendyos-update |
-| Raspberry Pi 5 | Broadcom BCM2712 | 8GB | `rpi5` | `raspberrypi5-wendyos` | SD or NVMe | wendyos-update |
-| Generic x86_64 PC | Intel/AMD x86_64 | varies | `generic-x86-64` | `genericx86-64-wendyos` | USB / disk (.wic) | wendyos-update |
-| Virtual machine (x86_64) | virtual | configurable | `vm-x86-64` | `vm-x86-64-wendyos` | virtio (.wic) | wendyos-update |
-| Virtual machine (arm64) | virtual | configurable | `vm-arm64` | `vm-arm64-wendyos` | virtio (.wic) | wendyos-update |
-| Qualcomm Dragonwing IQ-8275 EVK | QCS8275 (aarch64) | 12 GB | `dragonwing-iq8275` | `iq-8275-evk-wendyos` | UFS (EDL / qdl) | wendyos-update |
-| Qualcomm Dragonwing IQ-9075 EVK | QCS9075 (aarch64) | 12 GB | `dragonwing-iq9075` | `iq-9075-evk-wendyos` | UFS (EDL / qdl) | wendyos-update |
-| Arduino UNO Q | QRB2210 (aarch64) | 2 / 4 GB | `arduino-uno-q` | `arduino-uno-q-wendyos` | eMMC (EDL / qdl) | wendyos-update |
-| Orange Pi 5 Pro | Rockchip RK3588S | 4–16 GB | `orange-pi-5-pro` | `orangepi-5-pro-wendyos` | microSD, eMMC or NVMe (.wic) | wendyos-update |
+> [!TIP]
+> **Just want to run WendyOS?** You don't need to build it. Install the Wendy
+> CLI and run `wendy install`. It downloads a published image and walks you
+> through flashing your board. See the
+> [installation guide](https://docs.wendy.dev/latest/installation/).
+>
+> Build it yourself when you want to change WendyOS: add a driver, change a
+> setting, or test a fix.
 
-## TL;DR
+## Contents
 
-```bash
-git clone git@github.com:wendylabsinc/meta-wendyos-jetson.git
-cd meta-wendyos-jetson
-make setup              # First-time setup (~10 min)
-make build              # Build the image (~2-4 hours first time, uses cache after)
-make flash-to-external  # Raspberry Pi / x86; Jetson: see Install on a Jetson
-```
-## Table of Contents
-
-- [Quick Start](#quick-start)
-  - [Prerequisites](#prerequisites)
-  - [Directory Structure Requirements](#directory-structure-requirements)
-  - [Steps to Build](#steps-to-build)
-  - [Install on a Jetson](#install-on-a-jetson)
-    - [Writing a local build](#writing-a-local-build)
-    - [Low-level alternative: Flashing with initrd-flash (USB Recovery Mode)](#low-level-alternative-flashing-with-initrd-flash-usb-recovery-mode)
-  - [Available Images](#available-images)
-- [USB Gadget Networking](#usb-gadget-networking)
-- [Mender OTA Updates](#mender-ota-updates)
-  - [Partition Layout](#partition-layout)
-  - [Manual Update](#manual-update)
-  - [Mender Server Update](#mender-server-update)
-    - [Setting Up Mender Server](#setting-up-mender-server)
-    - [Device Configuration](#device-configuration)
-    - [Deploy an Update](#deploy-an-update)
-    - [Mender Configuration](#mender-configuration)
-    - [Tear Down Server](#tear-down-server)
-- [Advanced Configuration](#advanced-configuration)
-  - [Custom Variables in bootstrap.sh](#custom-variables-in-bootstrapsh)
-  - [Build Configuration Variables](#build-configuration-variables)
-  - [Runtime Identity](#runtime-identity)
-  - [Per-Board Repo Overrides](#per-board-repo-overrides)
-- [Raspberry Pi](#raspberry-pi)
-  - [Supported Machines](#supported-machines)
-  - [Build](#build)
-  - [Flash the Image](#flash-the-image)
-- [Generic x86_64 PCs](#generic-x86_64-pcs)
-  - [Build](#x86-build)
-  - [Flash the Image](#x86-flash-the-image)
-- [Virtual Machines](#virtual-machines)
-  - [Build](#vm-build)
-  - [Run](#vm-run)
-  - [Several VMs at once](#several-vms-at-once)
-  - [arm64 guests](#arm64-guests)
-- [Architecture Notes](#architecture-notes)
+- [Supported hardware](#supported-hardware)
+- [What's in the image](#whats-in-the-image)
+- [Quick start](#quick-start)
+- [Building](#building): [requirements](#requirements), [folders](#folder-layout),
+  [make targets](#make-targets), [build options](#build-options),
+  [macOS](#building-on-macos)
+- [Installing your build](#installing-your-build)
+- [After the first boot](#after-the-first-boot)
+- [Repository layout](#repository-layout)
+- [More documentation](#more-documentation)
 - [License](#license)
 
-## Quick Start
+## Supported hardware
 
-### Prerequisites
+| Board | SoC | Boots from | `BOARD` (setup) | `MACHINE` (build) |
+|-------|-----|------------|-----------------|-------------------|
+| NVIDIA Jetson Orin Nano Developer Kit | Tegra234 | SD card or NVMe | `jetson-orin-nano` | `jetson-orin-nano-devkit-wendyos` |
+| NVIDIA Jetson AGX Orin Developer Kit | Tegra234 | eMMC or NVMe | `jetson-agx-orin` | `jetson-agx-orin-devkit-wendyos` |
+| NVIDIA Jetson AGX Thor Developer Kit | Tegra264 | NVMe | `jetson-agx-thor` | `jetson-agx-thor-devkit-nvme-wendyos` |
+| Raspberry Pi 3 (B/B+) | BCM2837 | SD card or USB disk | `rpi3` | `raspberrypi3-64-wendyos` |
+| Raspberry Pi 4 | BCM2711 | SD card or USB disk | `rpi4` | `raspberrypi4-64-wendyos` |
+| Raspberry Pi 5 | BCM2712 | SD card or NVMe | `rpi5` | `raspberrypi5-wendyos` |
+| Orange Pi 5 Pro | RK3588S | microSD, eMMC or NVMe | `orange-pi-5-pro` | `orangepi-5-pro-wendyos` |
+| Qualcomm Dragonwing IQ-8275 EVK | QCS8275 | UFS | `dragonwing-iq8275` | `iq-8275-evk-wendyos` |
+| Qualcomm Dragonwing IQ-9075 EVK | QCS9075 | UFS | `dragonwing-iq9075` | `iq-9075-evk-wendyos` |
+| Arduino UNO Q | Qualcomm QRB2210 | eMMC | `arduino-uno-q` | `arduino-uno-q-wendyos` |
+| Generic x86-64 PC *(experimental)* | Intel or AMD | internal disk or USB | `generic-x86-64` | `genericx86-64-wendyos` |
+| Virtual machine, x86-64 host | virtual | virtual disk | `vm-x86-64` | `vm-x86-64-wendyos` |
+| Virtual machine, arm64 host | virtual | virtual disk | `vm-arm64` | `vm-arm64-wendyos` |
 
-**Common Requirements:**
-- Docker installed and running
-- Git
-- At least 100GB of free disk space
-- Reliable internet connection
+Every board gets the same A/B over-the-air (OTA) updates.
 
-**Linux-specific:**
-- The user under which the image is built must be added to `docker` group:
-  ```bash
-  $ sudo usermod -aG docker $USER
-  ```
-
-**macOS-specific:**
-- [Docker Desktop for Mac](https://www.docker.com/products/docker-desktop/) (version 4.0+ recommended)
-- Allocate sufficient resources in Docker Desktop settings:
-  - **Memory**: 8GB minimum (16GB+ recommended)
-  - **Disk**: 150GB minimum for build artifacts
-  - **CPUs**: 4+ cores recommended
-- Install GNU coreutils (optional, for older macOS versions):
-  ```bash
-  $ brew install coreutils
-  ```
-
-> **Note for macOS users**: The Yocto build runs inside a Docker container (Ubuntu 24.04 LTS), so macOS hosts can build just like Linux hosts. The build scripts automatically detect macOS and adjust Docker arguments accordingly.
-
-### Directory Structure Requirements
-
-**Important**:
-The meta layer repository must be located within the working directory where you run the bootstrap script. The bootstrap creates a Docker container that mounts the working directory, so the meta-layer must be accessible within that mount.
-
-Recommended structure:
-```
-/path/to/project           <- run bootstrap.sh from this folder
-  +-- meta-wendyos           <- wendy meta layer repository
-  +-- repos                  <- created by bootstrap (Yocto layers)
-  +-- build                  <- created by bootstrap (build output)
-  +-- docker                 <- created by bootstrap (Docker config)
-```
-
-### Steps to Build
-
-#### Option A: Using Make (Recommended)
-
-The easiest way to build is using the provided Makefile:
-
-```bash
-# Clone and enter the repository
-cd /path/to/project
-git clone git@github.com:wendylabsinc/meta-wendyos-jetson.git meta-wendyos
-cd meta-wendyos
-
-# First-time setup (clones repos, creates Docker image)
-make setup
-
-# Build the image
-make build
-
-# Or open an interactive shell for development
-make shell
-```
-
-**Available Make Targets:**
-| Target | Description |
-|--------|-------------|
-| `make setup` | First-time setup: clone repos, create Docker image |
-| `make build` | Build the complete WendyOS image |
-| `make deploy` | Copy build artifacts from Docker volume to `./deploy/` (macOS only; Raspberry Pi and x86) |
-| `make flash-to-external` | Interactive flash to external NVMe/USB drive (macOS & Linux; Raspberry Pi and x86) |
-| `make build-sdk` | Build the SDK for application development |
-| `make shell` | Open interactive shell in build container |
-| `make clean` | Remove build artifacts (keeps downloads/sstate) |
-| `make distclean` | Remove everything including downloads |
-| `make help` | Show all available targets |
-
-**Build for different targets:**
-```bash
-# Jetson Orin Nano (SD card or NVMe)
-make setup BOARD=jetson-orin-nano
-make build
-
-# Jetson AGX Orin (onboard eMMC or NVMe)
-make setup BOARD=jetson-agx-orin
-make build
-
-# Jetson AGX Thor (NVMe)
-make setup BOARD=jetson-agx-thor
-make build
-
-# Raspberry Pi 3 (SD card or USB disk)
-make setup BOARD=rpi3
-make build
-
-# Raspberry Pi 4 (SD card or USB disk)
-make setup BOARD=rpi4
-make build
-
-# Raspberry Pi 5 (SD card or NVMe)
-make setup BOARD=rpi5
-make build
-
-# Generic x86_64 PC (experimental)
-make setup BOARD=generic-x86-64
-make build MACHINE=genericx86-64-wendyos
-
-# Virtual machine, x86_64 host (device simulation, no hardware)
-make setup BOARD=vm-x86-64
-make build MACHINE=vm-x86-64-wendyos
-
-# Virtual machine, arm64 host (Apple Silicon via UTM, or arm64 Linux)
-make setup BOARD=vm-arm64
-make build MACHINE=vm-arm64-wendyos
-
-# Qualcomm Dragonwing IQ-8275 EVK (UFS, flashed over EDL with qdl)
-make setup BOARD=dragonwing-iq8275
-make build MACHINE=iq-8275-evk-wendyos
-
-# Qualcomm Dragonwing IQ-9075 EVK (UFS, flashed over EDL with qdl)
-make setup BOARD=dragonwing-iq9075
-make build MACHINE=iq-9075-evk-wendyos
-
-# Arduino UNO Q (eMMC, flashed over EDL with qdl)
-make setup BOARD=arduino-uno-q
-make build MACHINE=arduino-uno-q-wendyos
-
-# Orange Pi 5 Pro (microSD, eMMC or NVMe)
-make setup BOARD=orange-pi-5-pro
-make build MACHINE=orangepi-5-pro-wendyos
-```
-
-See [Intel BE200/BE202 support on IQ8/IQ9](docs/dragonwing-intel-wifi.md)
-for optional driver installation, Bluetooth wiring and hardware testing status.
-
-> `BOARD` must be set to a board id matching a directory
-> `conf/template/boards/<board-id>/`. There is no silent default — pick the
-> correct board id up front. Each board directory contains `local.conf` and
-> `bblayers.conf`, which pull in shared fragments from
-> `conf/template/include/{local,bblayers}/` via BitBake `require`.
+> [!NOTE]
+> Each board has two names in this repository. `BOARD` picks the board for
+> `make setup`. `MACHINE` is the Yocto machine name for `make build`. Always
+> use both from the same row.
 >
-> `MACHINE=<board-id>` still works as a deprecated alias (prints a one-line
-> warning). `BOARD` is preferred because `MACHINE` collides with bitbake's
-> own `MACHINE` variable (the yocto machine name, e.g. `raspberrypi5-wendyos`).
+> The `wendy` CLI uses a third name, the *device type*
+> (`wendy install --device-type`). It is the same as `BOARD`, except on
+> Raspberry Pi (`raspberry-pi-5`, not `rpi5`) and Dragonwing
+> (`dragonwing-iq-9075`, not `dragonwing-iq9075`).
 
-#### Option B: Manual Steps
+## What's in the image
 
-1. **Clone the repository** (or place it in your working directory):
+| Part | What WendyOS uses |
+|------|-------------------|
+| **Base** | Yocto 6.1 "blacksail", systemd, NetworkManager, Avahi (mDNS) |
+| **Apps** | The Wendy agent, plus containerd and nerdctl, with crun as the container runtime |
+| **Updates** | wendyos-update with A/B slots, plus `/data` and `/config` partitions |
+| **Board support** | `meta-tegra` (L4T R39.2.1), `meta-raspberrypi`, `meta-rockchip`, `meta-qcom`, `meta-yocto-bsp` (x86) |
+| **Boot** | Jetson: UEFI and L4TLauncher. Raspberry Pi and Orange Pi: U-Boot. Dragonwing, UNO Q, x86 and VMs: UEFI and GRUB |
+| **Display** | None (no X11 or Wayland) |
+| **Packages** | Built as RPM. No package manager on the device. |
+
+## Quick start
+
+You need Linux or macOS, Docker, Git, the
+[Wendy CLI](https://docs.wendy.dev/latest/installation/) and about 150 GB of
+free disk space. Check the [requirements](#requirements) first: Linux needs one
+`docker` group step, and macOS needs a newer bash.
+
+This example builds for a Raspberry Pi 5. For another board, use the `BOARD`
+and `MACHINE` from its row in the [table](#supported-hardware).
+
+First, make an empty project folder and clone this repository into it:
+
+```bash
+mkdir wendyos && cd wendyos
+git clone https://github.com/wendylabsinc/WendyOS-Builder.git
+cd WendyOS-Builder
+```
+
+Then set up once, build, and write the image to an SD card or USB drive. The
+first build takes a few hours; later builds are much faster.
+
+```bash
+make setup BOARD=rpi5
+make build MACHINE=raspberrypi5-wendyos
+make flash-to-external MACHINE=raspberrypi5-wendyos
+```
+
+Put the card in the board, connect it to your network with an Ethernet cable,
+and power it on. Then find it with `wendy discover`.
+
+The last step works for Raspberry Pi, Orange Pi and x86 PCs on Linux. For
+Jetson, Dragonwing, Arduino UNO Q and virtual machines, see
+[Installing your build](#installing-your-build). On macOS, see
+[Building on macOS](#building-on-macos).
+
+## Building
+
+### Requirements
+
+- **Linux or macOS**, with **Docker** and **Git**. The build itself runs in an
+  Ubuntu 24.04 container, so the host needs little else.
+- **The Wendy CLI**, to find, update and manage your device. See the
+  [installation guide](https://docs.wendy.dev/latest/installation/).
+- **At least 150 GB** of free disk space and a good internet connection.
+- **On Linux**, add yourself to the `docker` group, then log out and back in:
+  ```bash
+  sudo usermod -aG docker $USER
+  ```
+- **On macOS**, install a newer bash. See [Building on macOS](#building-on-macos).
+
+### Folder layout
+
+`make setup` creates its working folders *next to* this repository, not inside
+it. Clone the repository into an empty project folder:
+
+```
+wendyos/                  <- project folder
+├── WendyOS-Builder/      <- this repository
+├── repos/                <- Yocto layers, pinned (created by setup)
+├── build/                <- build config and output (created by setup)
+├── docker/               <- build container files (created by setup)
+├── downloads/            <- source download cache (created by the build)
+├── sstate-cache/         <- sstate cache that makes rebuilds fast (created by the build)
+├── deploy/               <- images copied out for flashing (created by make deploy and the flash tools)
+└── vm/                   <- virtual machine disks and state (created by run-vm.sh)
+```
+
+The commands in this README run from the repository folder. Images land in
+`build/tmp/deploy/images/<machine>/` in the project folder, which is
+`../build/tmp/deploy/images/<machine>/` from the repository folder.
+
+> [!NOTE]
+> On macOS, `build/tmp/` lives inside a Docker volume, so the
+> `../build/tmp/...` paths exist on Linux only. See
+> [Building on macOS](#building-on-macos) for how to get files out.
+
+### Make targets
+
+| Command | What it does |
+|---------|--------------|
+| `make setup BOARD=<board>` | Clones the Yocto layers, writes `build/conf/` if it isn't there yet, and builds the Docker image. |
+| `make build MACHINE=<machine>` | Builds the WendyOS image. |
+| `make shell` | Opens a shell in the build container, for running `bitbake` yourself. |
+| `make build-sdk MACHINE=<machine>` | Builds an SDK for cross-compiling apps. |
+| `make flash-to-external MACHINE=<machine>` | Writes a Raspberry Pi, Orange Pi or x86 image to a drive. On macOS, x86 only. |
+| `make deploy MACHINE=<machine>` | macOS only: copies the `.wic` disk image out of Docker to `../deploy/`. |
+| `make clean` | Deletes build output. Keeps downloads and the sstate cache. On Linux only; see the macOS section. |
+| `make distclean` | Also deletes downloads, the sstate cache and `build/conf/`. Run `make setup` again after it. |
+| `make help` | Lists the targets and main options. |
+
+#### Switching boards
+
+`make setup` never overwrites `build/conf/local.conf` or
+`build/conf/bblayers.conf`, so your edits survive. To build a different board,
+delete those two files first (your edits go with them), then run
+`make setup BOARD=<board>`.
+
+### Build options
+
+#### Development image
+
+Jetson, Raspberry Pi, Orange Pi, Dragonwing and UNO Q images have no SSH server
+and no login prompt. A development image turns on SSH (`WENDYOS_SSHD`), login
+prompts on the serial console and on a screen, debugging tools
+(`WENDYOS_DEBUG`) and boot messages on the serial console
+(`WENDYOS_DEBUG_UART`).
+
+To build one, run the setup script with `--debug` instead of `make setup`.
+It runs from the project folder, so go up one level first:
+
+```bash
+cd ..
+BOARD=rpi5 ./WendyOS-Builder/bootstrap.sh --debug
+cd WendyOS-Builder
+make build MACHINE=raspberrypi5-wendyos
+```
+
+The switches go into `build/conf/auto.conf`. Every setup run rewrites that
+file, so a later `make setup` without `--debug` turns them off again.
+`bootstrap.sh` also takes `--history`, which keeps a record of what changed in
+each build (Yocto's buildhistory).
+
+#### Settings
+
+To change a setting, add a line to `build/conf/local.conf`, for example
+`WENDYOS_USB_NET_MODE = "dhcp-client"`, then run `make build` again.
+
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `WENDYOS_SSHD` | `0`; `1` on x86 and VMs | Adds the OpenSSH server. |
+| `WENDYOS_ENABLE_UART_LOGIN` | `0`; `1` on VMs | Login prompt on the serial console. |
+| `WENDYOS_ENABLE_VT_LOGIN` | `0` | Login prompt on a connected screen. |
+| `WENDYOS_DEBUG` | `0` | Adds debugging tools. |
+| `WENDYOS_DEBUG_UART` | `0` | Kernel and boot messages on the serial console. |
+| `WENDYOS_USB_GADGET` | per board | Networking and a serial port over the board's USB device port. |
+| `WENDYOS_USB_NET_MODE` | `link-local` | How the USB network gets addresses: `link-local`, `dhcp-client` or `dhcp-server`. |
+| `WENDYOS_PERSIST_JOURNAL_LOGS` | per board | Keeps logs on `/data` across reboots. |
+| `WENDYOS_DATA_ENCRYPTED` | `1` on Jetson and x86 | Adds support for encrypting `/data` (LUKS2, key sealed to the TPM). See below. |
+| `WENDYOS_NVIDIA_DGPU` | `1` on x86 | Adds the NVIDIA GPU driver stack. |
+| `WENDYOS_GAME_CONTROLLER` | `1` | Kernel support for game controllers ([details](docs/game-controller-support.md)). |
+
+A few things to know:
+
+- **SSH on x86 and VMs** is turned on with a board-specific name, so
+  `WENDYOS_SSHD = "0"` does not turn it off. Use
+  `WENDYOS_SSHD:x86-wendyos = "0"` or `WENDYOS_SSHD:vm-wendyos = "0"`.
+- **Some boards fix a value** in their machine config, which `local.conf`
+  cannot change. For example, Dragonwing and UNO Q always have the USB gadget
+  on and `/data` encryption support off.
+- **`WENDYOS_DATA_ENCRYPTED` encrypts nothing by itself.** A device stays
+  unencrypted until `/config/data.conf` sets `data_encryption=1`.
+
+#### Layer versions
+
+Every Yocto layer is pinned to a known commit in
+[`scripts/upstream-repos.env`](scripts/upstream-repos.env). A board can
+override a pin; see [Layer pins](docs/layer-pins.md).
+
+### Building on macOS
+
+The build runs in Docker Desktop, the same as on Linux. Give Docker Desktop
+at least **8 GB of RAM** (16 GB is better), **4 CPUs** and **150 GB of disk**,
+and turn on **VirtioFS** for faster file access.
+
+The setup scripts need bash 4 or newer, and macOS ships bash 3.2. Install a
+newer one with [Homebrew](https://brew.sh/):
+
+```bash
+brew install bash
+```
+
+macOS file systems are case-insensitive, which Yocto does not support. So the
+build output stays inside Docker volumes (`wendyos-build-tmp` holds the
+images), not in `../build/tmp/`. After a build:
+
+- **Disk images** (Raspberry Pi, Orange Pi, x86):
+  `make deploy MACHINE=<machine>` copies the `.wic` to `../deploy/`. Write it
+  with `wendy install ../deploy/<image>.wic /dev/diskN`, with
+  [balenaEtcher](https://etcher.balena.io/), or with `dd`.
+  `make flash-to-external` does this for you on x86 only.
+- **Other files**, such as `.wendy` update files and Jetson or Qualcomm flash
+  bundles, stay in the volume. Copy one out like this:
+  ```bash
+  mkdir -p ../deploy
+  docker run --rm -v wendyos-build-tmp:/build:ro -v "$(dirname "$PWD")/deploy":/out \
+      wendyos-build:latest bash -c 'rsync -ahL /build/deploy/images/<machine>/<file> /out/'
+  ```
+- **Cleaning:** `make clean` can't reach the volumes. Run
+  `docker volume rm wendyos-build-tmp wendyos-build-cache`, or
+  `make volumes-remove`, which also deletes downloads and the sstate cache.
+
+<details>
+<summary>Troubleshooting macOS builds</summary>
+
+- **Network errors while building the container:** make sure Docker Desktop
+  has internet access, then restart it.
+- **Out of disk space:** raise the disk limit in Docker Desktop settings, or
+  run `docker system prune -a`.
+- **Permission denied on mounted folders:** make sure the project folder is
+  shared under Docker Desktop → Settings → Resources → File Sharing.
+- **Slow builds:** use VirtioFS and give Docker more CPUs and memory.
+
+</details>
+
+### Building without `make`
+
+`make` wraps a few plain steps. To run them yourself:
+
+From the project folder, run the setup script (the same as `make setup`) and
+start the build container:
+
+```bash
+cd ..
+BOARD=rpi5 ./WendyOS-Builder/bootstrap.sh
+cd docker && ./docker-util.sh run
+```
+
+Then, inside the container:
+
+```bash
+cd ./wendyos
+. ./build/.wendyos-env
+. ./repos/$WENDYOS_LAYER_TREE/openembedded-core/oe-init-build-env build
+bitbake wendyos-image
+```
+
+To skip Docker and build on the host, set `WENDYOS_HOST_BUILD=1` for both
+`make setup` and `make build`. CI builds this way. The host then needs the Yocto
+build dependencies from
+[`scripts/install-build-deps.sh`](scripts/install-build-deps.sh).
+
+## Installing your build
+
+`wendy install` installs published releases, nightlies (`--nightly`) and pull
+request builds (`--pr <N>`). This section is for an image you built yourself.
+
+### Raspberry Pi and Orange Pi
+
+```bash
+make flash-to-external MACHINE=raspberrypi5-wendyos
+```
+
+It lists drives, asks which one to use, and asks you to type `yes` before it
+erases anything. Check the drive carefully: on Linux the list can include
+internal disks. To skip the questions, add
+`FLASH_DEVICE=/dev/sdX FLASH_CONFIRM=yes`.
+
+You can also write the `.wic` image yourself, with
+`wendy install <image>.wic <drive>` or with `dd`. Both erase the whole drive:
+
+```bash
+sudo dd if=../build/tmp/deploy/images/<machine>/wendyos-image-<machine>.rootfs.wic \
+    of=/dev/sdX bs=4M status=progress conv=fsync
+```
+
+If a `.wic.bmap` file sits next to the image, `sudo bmaptool copy <image>.wic /dev/sdX`
+is faster.
+
+- **Raspberry Pi 3 and 4** also boot the same image from a USB disk.
+  **Raspberry Pi 5** also boots it from an NVMe drive. U-Boot tries the SD
+  card first, so remove a WendyOS SD card to boot from the other disk.
+- **Raspberry Pi 5 EEPROM:** on the first boot, WendyOS sets the boot order to
+  SD, then NVMe, then USB. If the EEPROM needs a change, the board reboots
+  once.
+- **Serial console:** 115200 baud, on `ttyS0` (Pi 3 and 4) or `ttyAMA0`
+  (Pi 5). It shows a login prompt only on a development image.
+- **Orange Pi 5 Pro:** see [docs/orange-pi-5-pro.md](docs/orange-pi-5-pro.md).
+
+### NVIDIA Jetson
+
+**Orin Nano and AGX Orin.** To install your own build, either turn its flash
+bundle into a disk image and write it to a drive, or reflash the board over USB
+recovery. [docs/jetson.md](docs/jetson.md) covers both, plus the
+`wendy install` options for published images.
+
+**AGX Thor.** A local build can't be freshly installed yet: `wendy install`
+flashes only published Thor images over USB recovery. Install a published image
+first, then move it to your build with an [update](#updates).
+
+### Dragonwing and Arduino UNO Q
+
+These boards are flashed over USB in Qualcomm's EDL (Emergency Download) mode.
+`wendy install` detects a board in EDL mode, but it only flashes published
+builds (including `--nightly` and `--pr <N>`), not a local one.
+
+> [!NOTE]
+> A local flash skips the first-boot settings (Wi-Fi, device name) that
+> `wendy install` writes, and it keeps the old `/config` and `/data`.
+
+To flash a local build:
+
+1. Put the board in EDL mode. Start with it unplugged.
+   - **Dragonwing IQ-8275 / IQ-9075:** connect your computer to the **USB0
+     (USB-C)** port; EDL works only there. In the MODE bank of DIP switches,
+     move only switch 3 to ON and leave switches 1, 2 and 4 as they are. Then
+     power on.
+   - **Arduino UNO Q:** connect your computer to its USB-C port. Short the two
+     pins of the 10-pin JCTL header that are farthest from the USB-C socket,
+     and keep them shorted while you plug in USB-C.
+2. Go into the bundle folder,
+   `../build/tmp/deploy/images/<machine>/wendyos-image-<machine>.rootfs.qcomflash/`.
+3. Flash it with Qualcomm's [qdl](https://github.com/linux-msm/qdl) tool. On
+   Linux, use `sudo` or a udev rule for USB device `05c6:9008`.
+
+   Dragonwing IQ-8275 / IQ-9075 (UFS storage):
    ```bash
-   cd /path/to/project
-   git clone git@github.com:wendylabsinc/meta-wendyos-jetson.git meta-wendyos
-   cd meta-wendyos
-   git checkout <branch>
+   qdl --storage ufs prog_firehose_ddr.elf rawprogram*.xml patch*.xml
    ```
-
-2. **Run the bootstrap script**:
-
-   Switch back to working folder and run the `bootstrap` script, setting
-   the `BOARD` environment variable to the target board id:
-
+   Arduino UNO Q (eMMC storage):
    ```bash
-   cd /path/to/project
-   BOARD=<board-id> ./meta-wendyos/bootstrap.sh
+   qdl --storage emmc prog_firehose_ddr.elf rawprogram*.xml patch*.xml
    ```
+4. Leave EDL mode. On Dragonwing, move switch 3 back to OFF and power-cycle the
+   board. On the UNO Q, unplug it, remove the short and plug it back in.
 
-   The full list of supported board ids lives in `conf/template/boards/`
-   (one directory per board). Each board directory contains a self-contained
-   `local.conf` and `bblayers.conf` that pull in shared fragments from
-   `conf/template/include/{local,bblayers}/` via BitBake `require`. Adding a
-   new board means creating one directory with those two files — no
-   `bootstrap.sh` change required. For example:
+For Intel Wi-Fi cards on the IQ-8275 and IQ-9075, see
+[docs/dragonwing-intel-wifi.md](docs/dragonwing-intel-wifi.md).
 
-   ```bash
-   BOARD=jetson-orin-nano      ./meta-wendyos/bootstrap.sh
-   BOARD=jetson-agx-orin       ./meta-wendyos/bootstrap.sh
-   BOARD=jetson-agx-thor       ./meta-wendyos/bootstrap.sh
-   BOARD=rpi3                  ./meta-wendyos/bootstrap.sh
-   BOARD=rpi4                  ./meta-wendyos/bootstrap.sh
-   BOARD=rpi5                  ./meta-wendyos/bootstrap.sh
-   BOARD=generic-x86-64        ./meta-wendyos/bootstrap.sh
-   BOARD=vm-x86-64             ./meta-wendyos/bootstrap.sh
-   BOARD=vm-arm64              ./meta-wendyos/bootstrap.sh
-   BOARD=dragonwing-iq8275     ./meta-wendyos/bootstrap.sh
-   BOARD=dragonwing-iq9075     ./meta-wendyos/bootstrap.sh
-   BOARD=arduino-uno-q         ./meta-wendyos/bootstrap.sh
-   BOARD=orange-pi-5-pro       ./meta-wendyos/bootstrap.sh
-   ```
+### x86-64 PC
 
-   `MACHINE=<board-id>` remains supported as a deprecated alias (prints a
-   warning). Prefer `BOARD=` — it avoids collision with bitbake's `MACHINE`
-   (the yocto machine name like `raspberrypi5-wendyos`, a different concept).
-
-   The bootstrap script will:
-   - Validate that the meta-layer is within the working directory
-   - Clone all required Yocto layers (`poky`, `meta-openembedded`, `meta-tegra`, etc.)
-   - Create the `build` directory using the meta layer `conf/template` configuration templates
-   - Set up the Docker build environment in `docker`
-   - Build the Docker image (only if it does not already exist)
-
-3. **Customize build configuration** (optional):
-
-   Edit `build/conf/local.conf` to customize:
-   - `DL_DIR` - Download directory for source tarballs (recommended for caching)
-   - `SSTATE_DIR` - Shared state cache directory (speeds up rebuilds)
-   - `MACHINE` - Yocto machine name. This is written to `build/conf/local.conf`
-     by `bootstrap.sh` based on the board id you passed in. The board id must
-     match a directory `conf/template/boards/<board-id>/`; that directory's
-     `local.conf` sets the Yocto `MACHINE` variable. Current mapping:
-     - `jetson-orin-nano`        → `jetson-orin-nano-devkit-wendyos`
-     - `jetson-agx-orin`         → `jetson-agx-orin-devkit-wendyos`
-     - `jetson-agx-thor`         → `jetson-agx-thor-devkit-nvme-wendyos`
-     - `rpi3`                    → `raspberrypi3-64-wendyos`
-     - `rpi4`                    → `raspberrypi4-64-wendyos`
-     - `rpi5`                    → `raspberrypi5-wendyos`
-     - `generic-x86-64`          → `genericx86-64-wendyos`
-     - `vm-x86-64`               → `vm-x86-64-wendyos`
-     - `vm-arm64`                → `vm-arm64-wendyos`
-     - `dragonwing-iq8275`       → `iq-8275-evk-wendyos`
-     - `dragonwing-iq9075`       → `iq-9075-evk-wendyos`
-     - `arduino-uno-q`           → `arduino-uno-q-wendyos`
-     - `orange-pi-5-pro`         → `orangepi-5-pro-wendyos`
-
-4. **Build the image**
-
-   Follow instructions displayed by the `bootstrap.sh`:
-
-   ```bash
-   # start the Docker container
-   cd ./docker
-   ./docker-util.sh run
-
-   # build the Linux image inside the container
-   cd ./wendyos
-   . ./build/.wendyos-env
-   . ./repos/$WENDYOS_LAYER_TREE/openembedded-core/oe-init-build-env build
-   bitbake wendyos-image
-   ```
-
-   `build/.wendyos-env` is written by `bootstrap.sh` and exports
-   `WENDYOS_LAYER_TREE` (default `blacksail`), the per-series namespace
-   under `repos/<tree>/` populated for the active board. The Yocto core
-   (`bitbake`, `openembedded-core`, `meta-yocto`) is composed from upstream
-   split repos rather than the legacy bundled `poky.git` monolith — see
-   `plans/bootstrap-split-poky-migration.md` for the design rationale.
-
-   Depending on the hardware configuration, the build process can take several hours on the first run (when the `download` and `sstate-cache` folders are empty!).
-
-### Install on a Jetson
-
-`wendy install` is the supported way to install WendyOS on a Jetson Orin. Each
-Orin board has one image that boots from an SD card, onboard eMMC or NVMe drive
-(not USB); the CLI writes it to the disk you pick, in one of two modes:
-
-| Board | Full recovery over USB-C (boot firmware + OS) | OS image only (`--rootfs-only`) |
-|-------|-----------------------------------------------|---------------------------------|
-| Orin Nano DevKit (P3767-0005 on P3768-0000) | NVMe | NVMe (default) or SD card |
-| AGX Orin DevKit (P3701-0005 on P3737-0000) | NVMe or onboard eMMC | NVMe |
-
-```bash
-# Full recovery: put the devkit in Force Recovery mode first (see below)
-wendy install --device-type jetson-orin-nano --rootfs-only=false
-wendy install --device-type jetson-agx-orin --storage nvme --rootfs-only=false
-wendy install --device-type jetson-agx-orin --storage emmc
-
-# OS image only, written to a drive attached to this computer
-wendy install --device-type jetson-orin-nano --rootfs-only --storage sd --drive /dev/sdX
-wendy install --device-type jetson-orin-nano --rootfs-only --storage nvme --drive /dev/sdX
-wendy install --device-type jetson-agx-orin --rootfs-only --drive /dev/sdX
-```
-
-- In a terminal the CLI asks for the mode unless `--rootfs-only`,
-  `--rootfs-only=false` or `--storage emmc` sets it; without a terminal it
-  runs full recovery. AGX Orin recovery also asks for NVMe or eMMC, and needs
-  `--storage nvme` or `--storage emmc` without a terminal.
-- Full recovery runs on macOS, Linux and Windows. It erases QSPI and every
-  partition on the chosen disk, including `/data`. **`--storage emmc`
-  overwrites the factory JetPack image on the AGX Orin's onboard 64 GB eMMC.**
-- OS-image-only installs never update QSPI, so boot firmware and rootfs can come
-  from different L4T releases (see
-  [docs/jetson-troubleshooting.md](docs/jetson-troubleshooting.md)). eMMC has no
-  OS-image-only mode.
-- The OS image is 119537664 sectors (61.2 GB). `--rootfs-only` needs only a
-  drive that holds its partitions (about 28 GB) and rewrites the partition table
-  for that drive. Full recovery lays the partition table out for the actual
-  disk. First boot grows `/data` to fill the disk.
-
-#### Writing a local build
-
-A build leaves its tegraflash bundle at
-`build/tmp/deploy/images/<machine>/wendyos-image-<machine>.tegraflash-tar`. CI
-makes the published OS image from it with `scripts/make-jetson-disk-img.py`
-(needs `sgdisk` and `simg2img`), and the same command works locally:
-
-```bash
-# Pick one
-MACHINE=jetson-orin-nano-devkit-wendyos
-MACHINE=jetson-agx-orin-devkit-wendyos
-
-mkdir -p ./deploy/bundle
-tar -xf ./build/tmp/deploy/images/${MACHINE}/wendyos-image-${MACHINE}.tegraflash-tar -C ./deploy/bundle
-python3 ./meta-wendyos/scripts/make-jetson-disk-img.py ./deploy/bundle ./deploy/wendyos-${MACHINE}-raw.img \
-    --layout external-flash.xml.in --device-type external
-sudo dd if=./deploy/wendyos-${MACHINE}-raw.img of=/dev/sdX bs=4M status=progress conv=fsync
-```
-
-Replace `/dev/sdX` with the SD card or NVMe drive; everything on it is erased.
-balenaEtcher or GNOME Disks can write the same file. The file is 61.2 GB, so
-these tools need a **64 GB or larger** SD card or NVMe drive. Like
-`--rootfs-only`, this does not update QSPI.
-
-A local build cannot be freshly installed on the AGX Orin's onboard eMMC: the
-bundle's `initrd-flash` installs to the NVMe only and discards the eMMC. Install
-eMMC from a published flashpack with
-`wendy install --device-type jetson-agx-orin --storage emmc` (`--pr <N>` for a
-PR build). A unit already running WendyOS on eMMC takes a local build as an
-update: `wendy os update ./build/tmp/deploy/images/<machine>/wendyos-image-<machine>.wendy`.
-
-### Low-level alternative: Flashing with initrd-flash (USB Recovery Mode)
-
-The manual `initrd-flash` method is the low-level builder equivalent of the
-host-independent recovery flashpack consumed by `wendy install`. Prefer the CLI
-for released artifacts because it validates the module/carrier identity before
-persistent writes, correlates every USB LUN to the selected physical port and
-session, and requires the device's final `SUCCESS` status. Use the manual method when:
-
-- **Your device is bricked or won't boot** (recovery/unbrick method)
-- You want to flash the NVMe over USB
-- You need to flash a device without removing the storage
-- You're setting up devices for the first time
-- You need NVIDIA's official recovery mode flashing
-
-**When NOT to use initrd-flash:**
-- You already have WendyOS installed (OS updates arrive through wendyos-update)
-- You're writing an SD card or a drive attached to your computer (use `wendy install --rootfs-only` or [Writing a local build](#writing-a-local-build))
-
-#### Prerequisites
-
-- A supported Jetson Developer Kit with an NVMe drive. The bundle's `initrd-flash` writes the
-  NVMe and also discards `/dev/mmcblk0`: the onboard eMMC on an AGX Orin, or an inserted SD
-  card on an Orin Nano (remove the card first to keep it):
-  - Jetson Orin Nano DevKit
-  - Jetson AGX Orin DevKit
-- USB-C cable (for recovery mode connection)
-- Host PC running x86_64 Linux (Ubuntu 20.04+ recommended); on macOS or Windows use `wendy install`
-- Device in recovery mode (procedure differs per board — see step 2 below)
-
-#### Recovery from Bricked Device
-
-If your device won't boot (corrupted bootloader, failed update, etc.), the `initrd-flash` method is your **recovery tool**. Recovery mode bypasses the internal storage and boots a minimal system from USB, allowing you to reflash the device completely.
-
-**Signs your device is bricked:**
-- Device powers on but shows no output (no UART, no display, no network)
-- Bootloader corruption from failed update
-- Partition table corruption
-- Repeated boot loops
-- Device won't respond to any boot attempts
-
-In these cases, `initrd-flash` is often the **only way** to recover the device without replacing hardware.
-
-#### Steps to Flash with initrd-flash
-
-**1. Unpack the Flash Package**
-
-Set `MACHINE` to match what you built (use the same value passed to `make build`):
-
-```bash
-# Pick one
-MACHINE=jetson-orin-nano-devkit-wendyos
-MACHINE=jetson-agx-orin-devkit-wendyos
-
-cd /path/to/project
-mkdir -p ./deploy
-cd ./deploy
-
-# Extract the tegraflash package
-tar -xf ../build/tmp/deploy/images/${MACHINE}/wendyos-image-${MACHINE}.tegraflash-tar
-
-# Verify the initrd-flash script exists
-ls -la initrd-flash
-```
-
-**2. Put Device in Recovery Mode**
-
-The procedure differs by board. If the device is currently running WendyOS, you can also enter recovery from Linux with:
-
-```bash
-sudo reboot --force forced-recovery
-```
-
-Otherwise, follow the cold-entry procedure for your board.
-
-**Jetson Orin Nano Developer Kit**
-
-The Orin Nano DevKit does **not** have a physical Force Recovery button. You must short pins on the button header:
-
-- Power off the Jetson device completely
-- Connect the USB-C port (next to the power jack) to your host PC
-- Locate the button header on the carrier board (typically near the GPIO header)
-  - This is a single row of pins (not a 2-column header)
-  - Look for pins labeled **FC REC (Force Recovery)** [9] and **GND (Ground)** [10]
-  - These pins are usually adjacent to each other on the header
-- Short the FC REC and GND pins using a jumper wire or tweezers
-  - You need a connection between Force Recovery and Ground
-- While keeping the pins shorted, press the **Power button** or plug in power
-- Wait a couple of seconds, then remove the short
-- The device should now be in recovery mode
-
-**Note**: Consult your carrier board documentation or silkscreen labels to identify the exact Force Recovery and Ground pin locations.
-
-**Jetson AGX Orin Developer Kit**
-
-The AGX Orin DevKit (P3737-0000 carrier) **has** a dedicated physical Force Recovery button. No jumper is required:
-
-- Power off the device completely
-- Connect the front USB-C port (the one labeled for recovery / next to the power button) to your host PC
-- Press and hold the **Force Recovery** button
-- While still holding it, tap the **Power** button
-- Release both buttons
-- The device should now be in recovery mode
-
-**Note**: The three buttons on the front of the AGX Orin DevKit are typically labeled **POWER**, **FORCE RECOVERY**, and **RESET**. Check the silkscreen on your carrier if labels are unclear.
-
-**3. Verify Recovery Mode**
-
-On your host PC, verify the device is detected:
-
-```bash
-lsusb | grep -i nvidia
-# Should show: "NVIDIA Corp. APX"
-```
-
-If not detected:
-- Try a different USB cable (must support data transfer)
-- Try a different USB port on your PC
-- Re-do the recovery-mode procedure for your board:
-  - **Orin Nano**: verify you shorted the correct pins (FC REC and GND), and ensure the short was maintained during power-on
-  - **AGX Orin**: hold **Force Recovery**, tap **Power**, then release both
-- Check the carrier board silkscreen or documentation for pin / button labels
-- Check that your user is in the `dialout` group: `sudo usermod -aG dialout $USER`
-
-**Tip**: On the Orin Nano, the button-header pins are labeled on the silkscreen — look for "FC REC" / "RECOVERY" and "GND". On the AGX Orin DevKit, the **FORCE RECOVERY** button sits between the Power and Reset buttons on the front panel.
-
-**4. Disable Desktop Automounting**
-
-The initrd-flash process exposes the Jetson's storage as a USB mass storage device on the host. Desktop environments (GNOME, KDE, etc.) will automatically mount these partitions as they are created, which causes the flash script to fail with `ERR: unmount` / `udisks-error-quark` errors.
-
-Disable automounting before flashing:
-
-```bash
-# GNOME
-gsettings set org.gnome.desktop.media-handling automount false
-
-# KDE (Plasma 5+)
-qdbus org.freedesktop.UDisks2 /org/freedesktop/UDisks2/Manager org.freedesktop.DBus.Properties.Set org.freedesktop.UDisks2.Manager AutomaticMountingEnabled false
-```
-
-Re-enable after flashing:
-
-```bash
-# GNOME
-gsettings set org.gnome.desktop.media-handling automount true
-```
-
-**5. Run the initrd-flash Script**
-
-```bash
-cd /path/to/project/deploy
-
-# Run the flash script (no arguments needed - config is in .env.initrd-flash)
-sudo ./initrd-flash
-
-# Optional: Skip bootloader flashing (rootfs only)
-# sudo ./initrd-flash --skip-bootloader
-
-# Optional: Erase NVMe before flashing
-# sudo ./initrd-flash --erase-nvme
-```
-
-**Note:** The script reads configuration from `.env.initrd-flash` (created during build), which contains:
-- Machine type, the UEFI TnSpec name (e.g., `jetson-orin-nano-wendyos`, `jetson-agx-orin-wendyos`)
-- Target device (NVMe)
-- Board IDs and other hardware parameters
-
-No command-line arguments are needed for machine/device - it's all pre-configured!
-
-Available Options:
-- `--skip-bootloader` - Skip boot partition programming (rootfs only)
-- `--erase-nvme` - Erase NVMe drive during flashing
-- `--usb-instance <instance>` - Specify USB instance (for multiple devices)
-- `-u <keyfile>` - PKC key file for signing
-- `-v <keyfile>` - SBK key file for signing
-- `-h` or `--help` - Display usage information
-
-**What Gets Flashed:**
-
-The `initrd-flash` script performs a complete system flash including all firmware and partitions.
-
-Firmware Components:
-- **UEFI Firmware** - `uefi_jetson.bin`, `uefi_jetson_minimal.bin`
-- **Boot Chain** - MB1 (`mb1_t234_prod.bin`), MB2 (`mb2_t234.bin`)
-- **PSC Firmware** - PSC BL1 (`psc_bl1_t234_prod.bin`), PSC FW (`pscfw_t234_prod.bin`)
-- **Additional Firmware** - 20+ components including SPE, MCE, BPMP, DCE, XUSB, etc.
-- **Trusted OS** - `tos-optee_t234.img`
-
-Storage Components:
-- **ESP (EFI System Partition)** - Contains UEFI boot files (`esp.img`)
-- **Kernel** and **Device Tree Blobs**
-- **Rootfs Partitions** - APP and APP_b (A/B slots for wendyos-update)
-- **Partition Table** - GPT layout defined in flash XML
-
-Bootloader Location:
-- Boot firmware: QSPI flash (device 3:0)
-- Rootfs: NVMe (device 9:0)
-
-Why This Matters:
-- **Fixes bootloader corruption** - Reflashes complete boot chain (MB1, MB2, PSC, UEFI)
-- **Updates bootloader versions** - Installs all firmware from the tegraflash package
-- **Recovers from failed firmware updates** - Replaces all boot components
-- **Resets partition layout** - Creates fresh GPT partition table
-- **Unbricks devices** - Works even when storage is completely corrupted
-
-Important Notes:
-- The script will upload a recovery kernel and initramfs to the device
-- The device will boot into the recovery system
-- Flashing will proceed automatically (takes ~5-15 minutes)
-- Do NOT disconnect USB or power during this process
-- **All data on the device will be erased** (bootloader, rootfs, data partition)
-
-**6. Monitor the Flash Process**
-
-The script will display progress:
-```
-Machine:       jetson-orin-nano-wendyos
-Rootfs device: nvme0n1p1
-== Step 1: Preparing binaries at <time> ==
-== Step 2: Boot Jetson via RCM at <time> ==
-== Step 3: Sending flash sequence commands at <time> ==
-== Step 4: Writing partitions on external storage device at <time> ==
-== Step 5: Waiting for final status from device at <time> ==
-Successfully finished at <time>
-```
-
-**6. Reboot the Device**
-
-After successful flashing:
-```bash
-# The device will automatically reboot, or you can manually power cycle it
-# Remove the USB cable
-# The device should boot into WendyOS
-```
-
-**7. Verify Boot**
-
-Connect via SSH (over USB or Ethernet):
-```bash
-# Find device IP (check DHCP, use .local name, or USB network)
-ssh wendy@wendy-<adjective>-<noun>.local
-# Default password: wendy
-
-# Verify system info
-cat /etc/os-release
-uname -a
-```
-
-### Available Images
-
-The build produces multiple image formats:
-- `tegraflash` - Complete Tegra flash package (bootloader, kernel, rootfs, DTBs)
-- `mender` - Mender OTA update artifact (.mender file)
-- `dataimg` - Data partition image
-- `wic` / `wic.bmap` - Disk image and block map for Raspberry Pi and generic x86_64 targets
-- `ext4` - Raw rootfs (for debugging)
-
-## USB Gadget Networking
-
-When a Jetson running WendyOS is connected via USB-C, it exposes a composite USB gadget
-(NCM network + ACM serial). The Jetson configures `usb0` as a **DHCP client** — it does
-not assign its own address. The host must provide an IP via DHCP.
-
-### Linux host
-
-Use `scripts/manage-net-sharing.sh` from this repository:
-
-```bash
-# List detected WendyOS gadget devices:
-./scripts/manage-net-sharing.sh list
-
-# Auto-detect interface and enable internet sharing:
-./scripts/manage-net-sharing.sh enable
-
-# Check status (shows host IP and board IP once connected):
-./scripts/manage-net-sharing.sh status
-
-# Test connectivity:
-./scripts/manage-net-sharing.sh test
-
-# Disable sharing:
-./scripts/manage-net-sharing.sh disable
-```
-
-The script auto-detects the Jetson by USB manufacturer/product string or USB ID
-(`1d6b:0104`). It uses NetworkManager `method=shared`, which assigns `10.42.0.1` to the
-host, starts dnsmasq for DHCP, and enables NAT so the Jetson can reach the internet
-through the host.
-
-### macOS host
-
-Enable **Internet Sharing** in **System Settings → General → Sharing → Internet Sharing**:
-- Share connection from: **Wi-Fi** (or whichever interface has internet)
-- To computers using: the Jetson's USB NCM interface (shown as "RNDIS/Ethernet Gadget"
-  or "Ethernet Adapter" depending on macOS version)
-
-macOS assigns itself `192.168.2.1` and hands the Jetson an address in `192.168.2.x`.
-
-For a detailed explanation of the full USB-C enumeration stack, see
-[`docs/usb-gadget-vbus-notification-deep-dive.md`](docs/usb-gadget-vbus-notification-deep-dive.md).
-
-## Mender OTA Updates
-
-The system includes Mender for Over-The-Air updates with A/B partition redundancy.
-
-### Partition Layout
-
-Jetson Orin boards update with wendyos-update, not Mender. Every Orin disk has
-the same layout; `<disk>` is `mmcblk0` (Orin Nano SD card or AGX Orin eMMC) or
-`nvme0n1`:
-- `/dev/<disk>p1` - APP, root filesystem slot A
-- `/dev/<disk>p2` - APP_b, root filesystem slot B
-- `/dev/<disk>p11` - esp
-- `/dev/<disk>p15` - UDA (NVIDIA reserved, not used by WendyOS)
-- `/dev/<disk>p16` - config
-- `/dev/<disk>p17` - data (mounted at `/data`, grown to fill the disk on first boot)
-
-### Manual Update
-
-For testing or offline updates, you can manually install a `.mender` artifact without a Mender server:
-
-**1. Transfer the artifact to the device:**
-
-```bash
-scp wendyos-image-*.mender root@<device-ip>:/tmp/
-```
-
-**2. Install the update:**
-
-```bash
-ssh root@<device-ip>
-sudo mender-update install /tmp/wendyos-image-*.mender
-```
-
-**3. Reboot to apply:**
-
-```bash
-sudo reboot
-```
-
-**4. Verify the update:**
-
-After reboot, check the new version:
-
-```bash
-cat /etc/os-release | grep VERSION_ID
-mender-update show-artifact
-```
-
-**5. Commit the update:**
-
-If the system boots successfully and you're satisfied with the new version:
-
-```bash
-sudo mender-update commit
-```
-
-**Note:** If you don't commit, Mender will automatically roll back to the previous version on the next reboot.
-
-### Mender Server Update
-
-For production deployments, use the Mender server for centralized OTA update management.
-
-#### Setting Up Mender Server
-
-#### 1. Install Dependencies
-
-```bash
-sudo apt install docker.io docker-compose-plugin git
-sudo systemctl enable --now docker
-```
-
-#### 2. Install Mender Demo Server
-
-```bash
-cd <server_dir>
-git clone https://github.com/mendersoftware/mender-server
-cd mender-server
-git checkout v4.0.1
-```
-
-#### 3. Configure DNS Resolution
-
-On both the server and all Jetson devices, add the server IP to `/etc/hosts`:
-
-```bash
-echo '<server_ip> docker.mender.io s3.docker.mender.io' | sudo tee -a /etc/hosts
-```
-
-**Note**: Port `443/tcp` must be open on the server.
-
-#### 4. Start Mender Server
-
-```bash
-docker compose up -d
-
-# Create admin user (first run only)
-docker compose exec useradm useradm create-user \
-  --username "admin@docker.mender.io" \
-  --password "password123"
-```
-
-#### 5. Verify Server Status
-
-```bash
-docker compose ps
-docker compose logs -f api-gateway deployments deviceauth
-```
-
-#### Device Configuration
-
-The Mender client on the Jetson device is pre-configured to connect to `https://docker.mender.io`. Ensure the `/etc/hosts` entry is set (see step 3 above).
-
-The server's TLS certificate is already included in the image at `/etc/mender/server.crt`.
-
-#### Deploy an Update
-
-1. Open https://docker.mender.io/ in your browser
-2. Log in with `admin@docker.mender.io` / `password123`
-3. Go to **Devices → Pending** and accept your Jetson device
-4. Upload a `.mender` artifact under **Artifacts**
-5. Create a deployment under **Deployments → Create deployment**
-6. Monitor the update progress on the device
-
-#### Mender Configuration
-
-- **Server URL**: `https://docker.mender.io`
-- **Update poll interval**: 30 minutes
-- **Inventory poll interval**: 8 hours
-- **Artifact naming**: `${IMAGE_BASENAME}-${MACHINE}-${IMAGE_VERSION_SUFFIX}`
-
-#### Tear Down Server
-
-```bash
-# Stop and remove containers + volumes (wipes all data)
-docker compose down -v
-
-# Optional: Remove server files
-cd <server_dir>/..
-rm -rf mender-server
-```
-
-## Advanced Configuration
-
-### Custom Variables in bootstrap.sh
-
-You can modify these variables in `bootstrap.sh` before running:
-- `IMAGE_NAME` - Base name for the OS (default: "wendyos")
-- `USER_NAME` - Docker container username (default: "dev")
-
-### Build Configuration Variables
-
-In `build/conf/local.conf`:
-- `WENDYOS_DEBUG` - Enable debug packages and `debug-tweaks` (empty root password, passwordless root SSH) (default: 0)
-- `WENDYOS_DEBUG_UART` - Enable UART debug output (default: 0)
-- `WENDYOS_SSHD` - Include OpenSSH server (`sshd`) in the image (default: 0; set to `1` to enable sshd)
-- `WENDYOS_USB_GADGET` - Enable USB gadget mode (default: 0)
-- `WENDYOS_PERSIST_JOURNAL_LOGS` - Persist logs to storage (default: 0)
-- `WENDYOS_GAME_CONTROLLER` - Guarantee the native game-controller kernel interfaces (default: 1; see [`docs/game-controller-support.md`](docs/game-controller-support.md))
-
-### Runtime Identity
-
-Runtime consumers (e.g. the wendy agent) read two files from `/etc/wendyos/`:
-
-- **`/etc/wendyos/device-type`** — `KEY=value` lines, board + yocto machine.
-  Example for Jetson Orin Nano:
-
-  ```
-  BOARD=jetson-orin-nano
-  MACHINE=jetson-orin-nano-devkit-wendyos
-  ```
-
-  `BOARD` is the WendyOS board id (the value you pass to `bootstrap.sh` as
-  `BOARD=`), set by `WENDYOS_BOARD_ID` in `conf/machine/<machine>.conf`.
-  `MACHINE` is bitbake's full yocto machine name.
-
-  On boards with a `/data` partition the file lives in `/data`, and
-  `setup-etc-binds.sh` makes it a copy of the booted image's file on every
-  boot. A unit therefore always has the lines of the image it runs. A unit
-  installed from a release that still built one image per disk has that image's
-  lines (an AGX Orin installed on eMMC has `BOARD=jetson-agx-orin-emmc`,
-  `MACHINE=jetson-agx-orin-devkit-emmc-wendyos` and `STORAGE=emmc`) until it
-  first boots a current image; that is why the AGX Orin OTA artifact accepts
-  both board ids (`WENDYOS_EXTRA_BOARD_IDS`). From then on it has
-  `BOARD=jetson-agx-orin` or `jetson-orin-nano`, the new `MACHINE` and no
-  `STORAGE` line, whatever its disk: the agent reports the disk the unit booted
-  from. Branch on `BOARD`, and treat `jetson-agx-orin-emmc` as
-  `jetson-agx-orin`; never branch on `MACHINE`.
-
-- **`/etc/wendyos/version.txt`** — the installed OS version, e.g.
-  `WendyOS-0.14.0`. Reflects the currently running rootfs (always fresh after
-  an OTA update).
-
-Runtime consumers read the `BOARD=` line and branch on it without maintaining
-their own board-to-machine lookup table. Parse the file as data, do not source
-it: it lives on `/data` and is not validated as shell code.
-
-#### Where these files live on disk
-
-The `/etc/wendyos/` directory is bind-mounted from `/data/etc/wendyos/` on
-every board with a `/data` partition (via `setup-etc-binds.sh`), so runtime-generated identity (`device-uuid`,
-`device-name`) persists across OTA updates. The two build-time files
-above are refreshed from the booted image on every boot:
-
-| File | Installed by recipe to | Runtime lifecycle |
-|---|---|---|
-| `device-type` | `/etc/wendyos/device-type` (rootfs) | `setup-etc-binds.sh` copies the image's file to `/data` on every boot when the `/data` copy differs (missing, empty, damaged, or from another image) — stays current across OTA |
-| `version.txt` | `/usr/lib/wendyos/version.txt` (authoritative) + `/etc/wendyos/version.txt` symlink | `setup-etc-binds.sh` overwrites `/etc/wendyos/version.txt` from `/usr/lib/` on every boot — stays current across OTA |
-
-On images built without the OTA stack (`WENDYOS_OTA = "none"`)
-there is no `/data` and `setup-etc-binds.sh` doesn't run. `device-type` lives
-directly on rootfs and `version.txt` is a symlink to the `/usr/lib/` copy —
-both always current.
-
-### Per-Board Repo Overrides
-
-The default upstream layer pinning (commit hashes for `bitbake`,
-`openembedded-core`, `meta-tegra`, `meta-raspberrypi`, etc.) lives in
-`scripts/upstream-repos.env` as `SRCREV_*` variables. That set is the
-blacksail pin set: every board builds on blacksail against the same layer
-commits, so no board needs to override it today.
-
-Each board directory contains an optional `repos.overrides` file
-(`conf/template/boards/<board-id>/repos.overrides`). When present, it is
-`source`d by `bootstrap.sh` after the defaults are set and before the repos
-list is built, letting a board override one or more layers without touching
-the shared defaults or the other boards.
-
-Three override shapes are supported:
-
-- **Pin a different commit** — uncomment and edit the relevant line in the
-  placeholder:
-  ```sh
-  SRCREV_TEGRA="<commit-hash>"
-  ```
-- **Replace a source URL** (e.g. to use a fork):
-  ```sh
-  URL_TEGRA="https://github.com/my-org/meta-tegra-fork.git"
-  ```
-- **Add an extra clone** that coexists with the defaults — useful when a
-  board needs a parallel copy of a layer at a different branch:
-  ```sh
-  SRCREV_TEGRA_THOR="<commit-hash>"
-  REPOS_EXTRA+=(
-      "1|https://github.com/OE4T/meta-tegra.git|meta-tegra-thor|${SRCREV_TEGRA_THOR}"
-  )
-  ```
-  The board's `bblayers.conf` then points at `${TOPDIR}/../repos/meta-tegra-thor`
-  (via an appropriate include fragment) instead of the default `repos/meta-tegra`.
-
-A `repos.overrides` file that sets no `SRCREV_*` is equivalent to no pin
-overrides. The shared `repos/<tree>/` directory holds at most one clone per
-folder name, so two boards that pin the same folder to different commits
-cannot both be right — bootstrapping one drags the tree away from the other.
-Run `scripts/check-repo-pins.sh` to catch that; it is a manual lint, not part
-of CI, so run it after touching any pin. Use `REPOS_EXTRA` with a different
-folder name when a board genuinely needs its own copy.
-
-## Generic x86_64 PCs
-
-WendyOS includes an experimental generic x86_64 PC target for Intel/AMD mini PCs,
-NUC-class systems, and desktop PCs. It uses Yocto's `genericx86-64` reference BSP
-from `meta-yocto-bsp` and produces a directly flashable `.wic` disk image.
-
-This target is an MVP. Mender A/B updates, Secure Boot policy, and desktop NVIDIA
-driver packaging are not enabled yet. When `WENDYOS_NVIDIA_DGPU = "1"`, the image
-includes a lightweight CDI generation service that no-ops unless an NVIDIA driver
-and `nvidia-ctk` are present.
-
-ROCm is also optional on x86. The base image ships the open AMD graphics stack,
-but ROCm userland is installed only from a configured WendyOS driver feed via
-`packagegroup-wendyos-rocm`. The installer schedules ROCm automatically only for
-AMD Ryzen AI / AI Max APUs that match AMD's current Ryzen ROCm support matrix,
-such as Ryzen AI 9 HX 370-class and Ryzen AI Max+ 395-class systems. AMD's Ryzen
-ROCm install guide currently requires a 6.14-1018 OEM-or-newer class kernel, so
-older WendyOS x86 kernels will skip ROCm installation until the kernel is updated.
-
-### x86 Build
-
-```bash
-cd /path/to/project
-BOARD=generic-x86-64 ./meta-wendyos/bootstrap.sh
-make build MACHINE=genericx86-64-wendyos
-```
-
-The build produces:
-```
-build/tmp/deploy/images/genericx86-64-wendyos/wendyos-image-genericx86-64-wendyos.rootfs.wic
-build/tmp/deploy/images/genericx86-64-wendyos/wendyos-image-genericx86-64-wendyos.rootfs.wic.bmap
-```
-
-### x86 Flash the Image
-
-Use the common flash helper:
+The build makes a UEFI disk image. Write it to a USB drive or disk with:
 
 ```bash
 make flash-to-external MACHINE=genericx86-64-wendyos
 ```
 
-Or write the `.wic` image directly with `bmaptool` or `dd`:
+Or write `../build/tmp/deploy/images/genericx86-64-wendyos/wendyos-image-genericx86-64-wendyos.rootfs.wic`
+yourself, as shown for the Raspberry Pi.
 
-```bash
-sudo bmaptool copy wendyos-image-genericx86-64-wendyos.rootfs.wic /dev/sdX
-sudo dd if=wendyos-image-genericx86-64-wendyos.rootfs.wic of=/dev/sdX bs=4M status=progress conv=fsync
-sync
-```
+### Virtual machine
 
-Replace `/dev/sdX` with the target disk, such as `/dev/sdb` for a USB SSD or
-`/dev/nvme0n1` for an NVMe drive.
-
-## Raspberry Pi
-
-WendyOS supports the **Raspberry Pi 3 (64-bit), Pi 4, and Pi 5** as alternative targets.
-The RPi builds use [meta-raspberrypi](https://git.yoctoproject.org/meta-raspberrypi) as
-their BSP layer. wendyos-update A/B OTA is supported on all three boards; the build
-produces a `.wic` disk image (with a `.wendy` OTA artifact).
-
-### Supported Machines
-
-| Machine | Board id | Boot device | USB gadget |
-|---------|----------|-------------|------------|
-| `raspberrypi3-64-wendyos` | `rpi3` | SD card or USB disk | no (LAN9514 hub blocks DWC2 peripheral mode) |
-| `raspberrypi4-64-wendyos` | `rpi4` | SD card or USB disk | yes (OTG-capable USB-C port) |
-| `raspberrypi5-wendyos` | `rpi5` | SD card or NVMe | yes |
-
-All machines include Wi-Fi and Bluetooth support. RPi4/5 also expose a USB gadget (NCM)
-interface. UART console is enabled at 115200 baud (`ttyS0` on RPi3/4, `ttyAMA0` on RPi5).
-
-### Build
-
-1. **Bootstrap** the build environment for your Raspberry Pi:
-
-   ```bash
-   cd /path/to/project
-   # Pi 3 (SD card or USB disk, yocto MACHINE = raspberrypi3-64-wendyos)
-   BOARD=rpi3 ./meta-wendyos/bootstrap.sh
-   # Pi 4 (SD card or USB disk, yocto MACHINE = raspberrypi4-64-wendyos)
-   BOARD=rpi4 ./meta-wendyos/bootstrap.sh
-   # Pi 5 (SD card or NVMe, yocto MACHINE = raspberrypi5-wendyos)
-   BOARD=rpi5 ./meta-wendyos/bootstrap.sh
-   ```
-
-   The bootstrap script copies `build/conf/bblayers.conf` and
-   `build/conf/local.conf` from the per-board directory
-   `conf/template/boards/<board-id>/`. Those files `require` shared fragments
-   from `conf/template/include/{local,bblayers}/`. Choose the right board id
-   up front — there is no in-tree switch after bootstrap.
-
-2. **Build the image** inside the Docker container:
-
-   ```bash
-   cd ./docker
-   ./docker-util.sh run
-
-   # Inside the container:
-   cd ./wendyos
-   . ./build/.wendyos-env
-   . ./repos/$WENDYOS_LAYER_TREE/openembedded-core/oe-init-build-env build
-   bitbake wendyos-image
-   ```
-
-   The build produces a disk image (A/B rootfs layout) and an OTA artifact:
-   ```
-   build/tmp/deploy/images/<machine>/wendyos-image-<machine>.rootfs.wic
-   build/tmp/deploy/images/<machine>/wendyos-image-<machine>.rootfs.wendy   # OTA artifact
-   ```
-
-   > The easiest way to flash is `make flash-to-external` (works on macOS and
-   > Linux), which auto-detects the RPi `.wic` and writes it to your chosen
-   > drive. To flash manually, follow the steps below.
-
-### Flash the Image
-
-Use `bmaptool` (faster, recommended) or `dd` to write the `.wic` image to the target
-storage device.
-
-**With bmaptool:**
-```bash
-sudo bmaptool copy wendyos-image-<machine>.rootfs.wic /dev/sdX
-```
-
-**With dd:**
-```bash
-sudo dd if=wendyos-image-<machine>.rootfs.wic of=/dev/sdX bs=4M status=progress conv=fsync
-sync
-```
-
-Replace `/dev/sdX` with the actual device (e.g., `/dev/sdb` for SD card, `/dev/nvme0n1`
-for NVMe).
-
-**Warning**: This will erase all data on the target device!
-
-Insert the flashed SD card into the Raspberry Pi and power on. The same image also boots
-from a USB disk on a Pi 3 or Pi 4, and from an NVMe drive on a PCIe adapter on a Pi 5.
-U-Boot tries the SD first, so remove a WendyOS SD card to boot the other disk. On the Pi 5
-the board EEPROM is configured generically by the `rpi-eeprom-config` package (included on
-every RPi5 image) to boot either SD or NVMe — it sets `BOOT_ORDER=0xf461` (SD then NVMe),
-`PCIE_PROBE=1`, and `PSU_MAX_CURRENT`.
-
-## Virtual Machines
-
-A WendyOS image that behaves like a real device without hardware: the same
-agent, the same app deployment flow, and the same A/B OTA stack. Input comes
-from network-attached sensors (IP cameras and similar), so there is no GPU
-acceleration and no peripheral passthrough.
-
-These boot the real UEFI/GPT disk image through UEFI firmware and the A/B GRUB
-chain. The guest takes the same boot path a physical device does, so an OTA
-installed in the VM exercises the code that runs on hardware.
-
-Two machines, one layout: `vm-x86-64` for x86_64 hosts and `vm-arm64` for arm64
-hosts (Apple Silicon via UTM, or arm64 Linux). The sections below cover x86_64;
-see [arm64 guests](#arm64-guests) for the differences.
-
-<a name="vm-build"></a>
-### Build
+A VM behaves like a real device, OTA updates included, with no hardware needed.
+Build it on Linux, and check the
+[requirements](docs/virtual-machines.md#requirements) for the host packages.
+If you already set up another board, see [Switching boards](#switching-boards)
+first.
 
 ```bash
 make setup BOARD=vm-x86-64
 make build MACHINE=vm-x86-64-wendyos
 ```
 
-The build produces a bootable UEFI disk image (about 6.9 GiB, sparse):
-
-```
-build/tmp/deploy/images/vm-x86-64-wendyos/wendyos-image-vm-x86-64-wendyos.rootfs-<ts>.wic
-build/tmp/deploy/images/vm-x86-64-wendyos/wendyos-image-vm-x86-64-wendyos.rootfs-<ts>.wendy
-```
-
-The `.wic` is the disk. The `.wendy` is the OTA payload, the same artifact format
-the hardware boards use.
-
-<a name="vm-run"></a>
-### Run
-
-From the **host**, not inside the Docker container:
+Then start it on the host, not inside the build container:
 
 ```bash
 ./scripts/run-vm.sh
 ```
 
-That handles the parts that are easy to get wrong: it picks the newest build,
-creates a copy-on-write overlay so the built image stays pristine, grows the
-virtual disk so `/data` has room to expand on first boot, finds the host's OVMF
-firmware, and selects a CPU model the image can actually run on.
+Running several VMs and arm64 guests: see
+[docs/virtual-machines.md](docs/virtual-machines.md).
+
+## After the first boot
+
+### Find your device
 
 ```bash
-./scripts/run-vm.sh --dry-run --verbose    # print the qemu command, run nothing
-./scripts/run-vm.sh --memory 8192 --cpus 8 # a bigger guest
-./scripts/run-vm.sh --recreate             # wipe back to a first boot
-./scripts/run-vm.sh --help                 # all options
+wendy discover
 ```
 
-Log in on the serial console, or over SSH on the forwarded port the script
-prints (2222 by default):
+Each device announces itself over mDNS as `wendyos-<adjective>-<noun>.local`,
+for example `wendyos-brave-dolphin.local`.
+
+### USB networking
+
+Jetson, Raspberry Pi 4 and 5, Dragonwing and UNO Q boards show up as a USB
+network adapter and a serial port when you plug them into your computer. Use the
+USB-C port; on the IQ-8275, use the USB2 (micro-USB) port. By default, the
+board gives itself a link-local address (`169.254.x.x`), so no DHCP server is
+needed.
+
+- **macOS and Windows** give their side a link-local address on their own.
+- **Linux:** run this once, so the host does the same:
+  ```bash
+  sudo ./scripts/setup-host-usb-link-local.sh install
+  ```
+
+To share your computer's internet with the board, build with
+`WENDYOS_USB_NET_MODE = "dhcp-client"` ([settings](#settings)). Then:
+
+- **Linux:** run `./scripts/manage-net-sharing.sh enable`. It needs
+  NetworkManager. `status`, `test` and `disable` do what they say.
+- **macOS:** turn on **Internet Sharing** in System Settings → General →
+  Sharing, sharing your internet connection to the board's USB network
+  adapter.
+
+Problems on a Raspberry Pi 5? See
+[docs/rpi5-usb-gadget-troubleshooting.md](docs/rpi5-usb-gadget-troubleshooting.md).
+
+### Logging in
+
+You manage a device with the `wendy` CLI, so Jetson, Raspberry Pi, Orange Pi,
+Dragonwing and UNO Q images have no SSH server and no login prompt. A
+[development image](#development-image) has both. x86 PCs and VMs include SSH
+by default, and VMs also have a serial console login.
+
+Log in as `wendy` with password `wendy`. Root login is always disabled. For how
+`sudo` works, see [docs/security-sudo.md](docs/security-sudo.md).
+
+### Updates
+
+Every board uses **wendyos-update**, with two root file system slots, A and B.
+An update goes to the slot that is not running. If the new slot does not boot
+cleanly, the board goes back to the old one. Your data lives on a separate
+`/data` partition that updates do not touch.
+
+Each build also makes a `.wendy` update file. To put your build on a running
+device, connect to it over your local network or USB (not through Wendy Cloud,
+and not to a VM through `localhost`; for VMs, see
+[Update the VM](docs/virtual-machines.md#update-the-vm)) and run:
 
 ```bash
-ssh -p 2222 wendy@localhost
+wendy os update ../build/tmp/deploy/images/<machine>/wendyos-image-<machine>.rootfs.wendy
 ```
 
-**To shut down cleanly**, run `poweroff` in the guest, or press **Ctrl-A** then
-**C** for the QEMU monitor and type `system_powerdown`. Do not use Ctrl-A X —
-that kills the VM instantly and can leave an in-progress A/B update half
-applied.
+On Jetson, the file name has no `.rootfs`. This name always points to the
+newest build. The files with a timestamp in the name are the individual builds.
 
-The guest reaches services on the host at **10.0.2.2** (QEMU user networking).
-That address is virtual and will not appear in `ip addr` on the host. It is the
-simplest way to serve an OTA payload to the VM:
+## Repository layout
 
-```bash
-# host, in the deploy directory
-python3 -m http.server 8000
+| Path | What's there |
+|------|--------------|
+| `Makefile`, `bootstrap.sh` | Set up and run the build |
+| `conf/template/boards/` | One folder per `BOARD`, with its `local.conf`, `bblayers.conf` and `repos.overrides` |
+| `conf/machine/`, `conf/distro/` | Yocto machine configs and the `wendyos` distro |
+| `recipes-*/` | Recipes shared by every board |
+| `meta-*-extensions/` | One layer per board family: `tegra`, `tegra-jp7`, `rpi`, `rockchip`, `qcom`, `arduino`, `x86`, `vm` |
+| `classes/` | The `.wendy` image type and build-time checks |
+| `drivers/` | Driver add-ons, shipped as systemd-sysext images |
+| `scripts/` | Helper scripts, layer pins and unit tests |
+| `tests/` | Test harnesses for Bluetooth, Wi-Fi, `sudo` and the UNO Q microcontroller |
+| `tools/` | The release publisher and mesh tools |
+| `ci/` | Notes on CI. The runner image lives in [`wendylabsinc/ci`](https://github.com/wendylabsinc/ci). |
+| `docs/` | Guides and deep dives |
 
-# guest
-wendyos-update install http://10.0.2.2:8000/<image>.wendy
-reboot
-```
+### Adding a board
 
-> **Requirements:** a host CPU with x86-64-v3 (Haswell/Excavator or newer), plus
-> `qemu-system-x86_64`, `qemu-img` and OVMF firmware — on Debian/Ubuntu that is
-> `sudo apt install qemu-system-x86 qemu-utils ovmf`, on macOS `brew install qemu`.
-> Acceleration is KVM on Linux (when `/dev/kvm` is readable — add yourself to the
-> `kvm` group) and Hypervisor.framework on macOS; the script falls back to software
-> emulation otherwise, which works but is slow.
+A board needs two things:
 
-<a name="several-vms-at-once"></a>
-### Several VMs at once
+- A folder `conf/template/boards/<board>/` with a `local.conf`, a
+  `bblayers.conf` and, if it needs different layer pins, a `repos.overrides`
+  ([Layer pins](docs/layer-pins.md)). The files pull in shared pieces from
+  `conf/template/include/`.
+- A machine config, `conf/machine/<machine>.conf`, that sets
+  `WENDYOS_BOARD_ID` to the device type
+  ([Runtime identity](docs/runtime-identity.md)).
 
-Each instance is a named copy-on-write overlay on one shared base image, so a
-clone costs a few hundred KB rather than a full disk copy:
+`bootstrap.sh` needs no change.
 
-```bash
-./scripts/run-vm.sh --name train-01
-./scripts/run-vm.sh --name train-02
-```
+## More documentation
 
-Instances are independent — separate disks, separate UEFI variables, separate
-device identities — and each gets its own forwarded SSH port. State lives in
-`<workspace>/vm/<machine>/<name>/`, namespaced by machine so the same instance
-name can be used for each without collision. Delete that directory, or use
-`--recreate`, to reset one to a first boot.
+| Guide | What it covers |
+|-------|----------------|
+| [Jetson](docs/jetson.md) | Install modes, writing a local build, USB recovery flashing |
+| [Jetson troubleshooting](docs/jetson-troubleshooting.md) | Firmware mismatches, slot repair |
+| [Virtual machines](docs/virtual-machines.md) | Running the VM images on your computer |
+| [Orange Pi 5 Pro](docs/orange-pi-5-pro.md) | Boot, OTA and console on the Orange Pi |
+| [Intel Wi-Fi on Dragonwing](docs/dragonwing-intel-wifi.md) | BE200/BE202 cards on IQ-8275 and IQ-9075 |
+| [Raspberry Pi 5 USB gadget](docs/rpi5-usb-gadget-troubleshooting.md) | Fixing USB-C networking |
+| [Runtime identity](docs/runtime-identity.md) | `/etc/wendyos/device-type` and `version.txt` |
+| [Layer pins](docs/layer-pins.md) | Pinned layer commits and per-board overrides |
+| [Build cache](docs/build-cache.md) | How CI caches downloads and sstate |
+| [sudo](docs/security-sudo.md) | Local administrator authentication |
+| [Game controllers](docs/game-controller-support.md) | Native controller support |
+| [V4L2 and ALSA loopback](docs/v4l2loopback-support.md) | Virtual camera and audio devices |
+| [CI](ci/README.md) | Where the CI runner image lives |
 
-After a rebuild, existing instances stay bound to the image they were created
-from. `run-vm.sh` warns when it notices this and `--recreate` moves an instance
-to the newest build.
-
-<a name="arm64-guests"></a>
-### arm64 guests
-
-```bash
-make setup BOARD=vm-arm64
-make build MACHINE=vm-arm64-wendyos
-```
-
-Same partition layout, same A/B OTA, same 3 GiB slots and ~6.9 GiB `.wic` as the
-x86_64 machine. The differences are the kernel (`Image` rather than `bzImage`),
-the console, and the firmware in front of GRUB.
-
-The image boots on either UTM backend on an Apple Silicon Mac, and on bare QEMU
-with `-machine virt`. It carries a getty on both `ttyAMA0` (the PL011 on a QEMU
-`virt` guest) and `hvc0` (the virtio console under Apple's Virtualization
-framework), so a login prompt appears whichever one the host provides. Bare QEMU
-needs a UEFI implementation on the host (AAVMF); UTM supplies its own.
-
-`scripts/run-vm.sh` runs it too — pass `-m vm-arm64-wendyos`. On an arm64 host
-that is hardware-accelerated (KVM on Linux, Hypervisor.framework on macOS); on an
-x86_64 host it falls back to TCG emulation, which is slow but exercises the same
-boot chain, so the arm64 image can be tested without arm64 hardware. Firmware is
-autodetected (`sudo apt install qemu-efi-aarch64 qemu-system-arm`, or
-`brew install qemu`).
-
-The script is written to run on macOS as well as Linux, but the macOS path has
-not yet been exercised on a Mac — the Homebrew firmware locations and the `hvf`
-accelerator are marked UNVERIFIED in the script and are the two things to check
-first if it misbehaves there. `docs/howto/vm-arm64-utm-test.md` covers the UTM
-route, which needs no command line at all.
-
-> **Status:** validated on Linux under emulation — boot, GRUB menu on the serial
-> console, and a full A/B OTA install/switch/commit cycle. Not yet run on UTM,
-> which is what the howto above covers. U-Boot was evaluated as the guest
-> firmware and rejected: it loads our boot chain correctly but hands the kernel a
-> device tree with no disk buses, so root never appears. A real UEFI
-> implementation (AAVMF, or UTM's own) is the supported path.
-
-## Architecture Notes
-
-- **Yocto Version**: `blacksail` (every board)
-- **BSP Layers**: `meta-tegra` (NVIDIA Jetson) and `meta-raspberrypi` (Raspberry Pi)
-- **Init System**: `systemd`
-- **Package Manager**: `RPM`
-- **Boot Method**: UEFI with extlinux (Jetson); U-Boot (Raspberry Pi)
-- **OTA System**: `wendyos-update` A/B on every hardware board (Jetson, Raspberry Pi, x86-64)
-- **Display Features**: Removed (headless embedded system)
-
-## Building on macOS
-
-### Overview
-
-Building WendyOS on macOS is fully supported through Docker Desktop. The build process runs inside an Ubuntu 24.04 LTS container, making it identical to building on a Linux host.
-
-### macOS-specific Considerations
-
-1. **Docker Desktop Resources**: Yocto builds are resource-intensive. Configure Docker Desktop with:
-   - At least 8GB RAM (16GB recommended)
-   - 4+ CPUs
-   - 150GB+ disk space
-
-2. **Build Performance**: Builds on macOS may be slower than native Linux due to:
-   - Docker's virtualization layer
-   - File system performance differences (VirtioFS is recommended in Docker Desktop settings)
-
-3. **Network Differences**: On macOS, `--network=host` doesn't work as it does on Linux. The build scripts automatically handle this by using Docker's default bridge networking, which is sufficient for the build process.
-
-4. **X11 Support**: X11 forwarding (for GUI tools like `devtool`) is not available by default on macOS. If needed, install XQuartz and configure it manually. However, Yocto command-line builds work without X11.
-
-### Flashing
-
-For a Raspberry Pi or x86 build, use the interactive flash tool (works on both
-macOS and Linux). For a Jetson, see [Install on a Jetson](#install-on-a-jetson).
-
-```bash
-make flash-to-external
-```
-
-This will:
-1. Create a flashable `.img` file (if not already created)
-2. List available external drives
-3. Prompt you to select the target disk
-   - macOS: e.g., `disk42`
-   - Linux: e.g., `sdb` or `nvme0n1`
-4. Flash the image and safely eject the drive
-
-**Non-interactive mode** (for scripting):
-```bash
-# macOS
-make flash-to-external FLASH_DEVICE=/dev/disk42 FLASH_CONFIRM=yes
-
-# Linux
-make flash-to-external FLASH_DEVICE=/dev/sdb FLASH_CONFIRM=yes
-```
-
-### Troubleshooting macOS Builds
-
-**Issue: Docker build fails with network errors**
-- Ensure Docker Desktop has internet access
-- Try restarting Docker Desktop
-
-**Issue: Build runs out of disk space**
-- Increase Docker Desktop disk allocation in Preferences → Resources
-- Clean up old images: `docker system prune -a`
-- Clear the Yocto sstate-cache if needed
-
-**Issue: Permission denied errors on mounted volumes**
-- Ensure the project directory is in a location Docker Desktop can access
-- Check Docker Desktop → Preferences → Resources → File Sharing
-
-**Issue: Build is very slow**
-- Use VirtioFS in Docker Desktop settings for better file system performance
-- Increase allocated CPUs and memory
-- Consider using a shared `sstate-cache` and `downloads` directory across builds
+For using WendyOS (apps, devices, cloud), see
+[docs.wendy.dev](https://docs.wendy.dev/latest/).
 
 ## License
 
-TBD
+Apache License 2.0. See [LICENSE](LICENSE).
