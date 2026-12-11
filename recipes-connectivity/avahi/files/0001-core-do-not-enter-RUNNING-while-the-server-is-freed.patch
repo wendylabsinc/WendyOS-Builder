@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Benjamin Kelenyi <benjamin@wendy.sh>
+Date: Fri, 11 Dec 2026 12:00:00 +0200
+Subject: [PATCH] core: do not enter RUNNING while the server is freed
+
+Stopping avahi-daemon while it still probes its host records aborts it.
+avahi_server_free() removes the probing announcers, which completes the
+probe and moves the server to RUNNING. The daemon's state callback then
+calls simple_protocol_restart_queries() after simple_protocol_shutdown():
+
+  simple-protocol.c:574: simple_protocol_restart_queries: Assertion `server' failed.
+
+Mark the server invalid before it is torn down, as proposed in the issue.
+
+Upstream-Status: Pending [proposed in https://github.com/avahi/avahi/issues/571]
+Signed-off-by: Benjamin Kelenyi <benjamin@wendy.sh>
+---
+ avahi-core/server.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/avahi-core/server.c b/avahi-core/server.c
+--- a/avahi-core/server.c
++++ b/avahi-core/server.c
+@@ -1524,6 +1524,9 @@
+ void avahi_server_free(AvahiServer* s) {
+     assert(s);
+
++    /* Prevent a transition to RUNNING as pending probes are removed. */
++    s->state = AVAHI_SERVER_INVALID;
++
+     /* Remove all browsers */
+
+     while (s->dns_server_browsers)
