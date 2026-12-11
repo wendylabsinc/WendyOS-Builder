@@ -92,6 +92,8 @@ This preserves the version's metadata (release date, changelog) but replaces the
 > `nightly` marker from (the tool refuses with an error). Promote them by
 > running the **"Promote Nightly to Release"** GitHub workflow, which tags the
 > commit `MAJOR.MINOR.PATCH` and rebuilds/publishes the real version.
+> Pick `bump` (or type `version`); there is no `DISTRO_VERSION` to bump — the
+> build takes the version from the tag.
 
 For legacy `X.Y.Z-nightly` versions, after testing on devices:
 

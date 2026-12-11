@@ -71,6 +71,7 @@ jobs:
       devices: ${{ steps.set.outputs.devices }}
       version: ${{ steps.version.outputs.version }}
       is-release: ${{ steps.version.outputs.is-release }}
+      os-version: ${{ steps.version.outputs.os-version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -106,19 +107,42 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           if [[ "$REF_TYPE" == "tag" ]]; then
             VERSION="${REF_NAME#v}"
-            if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
               echo "ERROR: release tag must be MAJOR.MINOR.PATCH (got: $REF_NAME)" >&2
               exit 1
             fi
-            # The published version must match what the image believes it is.
-            # promote.yml checks this before tagging; this guards manual tags.
-            DISTRO_VERSION=$(grep 'DISTRO_VERSION' conf/distro/wendyos.conf | head -1 | sed 's/.*"\(.*\)"/\1/')
-            if [[ "$VERSION" != "$DISTRO_VERSION" ]]; then
-              echo "ERROR: tag $REF_NAME does not match DISTRO_VERSION=$DISTRO_VERSION in conf/distro/wendyos.conf" >&2
+            # A tag build publishes and moves "latest". promote.yml makes the
+            # tags; one made any other way must still pass its checks: the
+            # newest release, on main, containing main's previous release, and
+            # a real bump of it.
+            if [[ -n "${INPUT_VERSION:-}" ]]; then
+              echo "ERROR: a release builds its own tag; leave the version input empty" >&2
+              exit 1
+            fi
+            LATEST=$(bash scripts/release-version.sh current origin/main)
+            if [[ "$VERSION" != "$LATEST" ]]; then
+              echo "ERROR: $VERSION is not the newest release tag ($LATEST)" >&2
+              exit 1
+            fi
+            # First parents only: a merged-in feature commit never was main.
+            if ! git rev-list --first-parent origin/main | grep -xF "$(git rev-parse HEAD)" >/dev/null; then
+              echo "ERROR: $VERSION is not on main" >&2
+              exit 1
+            fi
+            if PREV=$(bash scripts/release-version.sh previous "$VERSION" origin/main 2>/dev/null) \
+               && ! git merge-base --is-ancestor "refs/tags/$PREV" HEAD; then
+              echo "ERROR: $VERSION does not contain the previous release $PREV" >&2
+              exit 1
+            fi
+            # promote.yml only makes real bumps; a hand-made 2.3.0 for 0.23.0
+            # would otherwise ship and every later bump would start from it.
+            if ! bash scripts/release-version.sh check "$VERSION" origin/main; then
+              echo "ERROR: $VERSION is not the next patch, minor or major release" >&2
               exit 1
             fi
             echo "is-release=true" >> "$GITHUB_OUTPUT"
@@ -131,6 +155,22 @@ jobs:
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Build version: $VERSION"
+
+          # The OS version the image reports: the tag on a release (a commit
+          # can carry two), else the release this commit is based on. An older
+          # ref without the script keeps the DISTRO_VERSION in its tree.
+          if [[ "$REF_TYPE" == "tag" ]]; then
+            OS_VERSION="$VERSION"
+          elif [[ -f scripts/release-version.sh ]]; then
+            if ! OS_VERSION=$(bash scripts/release-version.sh current HEAD); then
+              echo "::error::no X.Y.Z release tag on the first-parent line of HEAD"
+              exit 1
+            fi
+          else
+            OS_VERSION=""
+          fi
+          echo "os-version=$OS_VERSION" >> "$GITHUB_OUTPUT"
+          echo "OS version: ${OS_VERSION:-from the tree}"
 
       - id: set
         env:
@@ -447,9 +487,11 @@ jobs:
         # (pr-<N> | nightly-<ts> | X.Y.Z); COMMIT is the full builder SHA — the PR
         # head on pull_request (the reviewed commit, not the ephemeral merge SHA),
         # otherwise github.sha. Runs on every build. See WENDYOS_BUILD_* in
-        # conf/template/include/local/common.inc.
+        # conf/template/include/local/common.inc. WENDYOS_VERSION is the X.Y.Z
+        # the OS reports; conf/distro/wendyos.conf derives DISTRO_VERSION from it.
         env:
           BUILD_VERSION: ${{ needs.detect-changes.outputs.version }}
+          OS_VERSION: ${{ needs.detect-changes.outputs.os-version }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PUSH_SHA: ${{ github.sha }}
         run: |
@@ -464,8 +506,11 @@ jobs:
             echo '# CI: build provenance stamped into the image'
             echo "WENDYOS_BUILD_VERSION = \"${BUILD_VERSION}\""
             echo "WENDYOS_BUILD_COMMIT = \"${BUILD_COMMIT}\""
+            if [[ -n "$OS_VERSION" ]]; then
+              echo "WENDYOS_VERSION = \"${OS_VERSION}\""
+            fi
           } >> "$GITHUB_WORKSPACE/build/conf/auto.conf"
-          echo "Stamped version=${BUILD_VERSION} commit=${BUILD_COMMIT}"
+          echo "Stamped version=${BUILD_VERSION} os=${OS_VERSION:-from the tree} commit=${BUILD_COMMIT}"
 
       - name: Enable debug for nightly builds
         # Release images are production builds — no debug tools by default.
@@ -1309,7 +1354,7 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Send Discord announcement
-        # Nightly builds only: release announcements are sent by promote.yml.
+        # Nightly builds only: releases are announced by the announce job.
         if: ${{ success() && github.ref_type != 'tag' && steps.apply.outputs.published == 'true' }}
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_NIGHTLY_WEBHOOK_URL }}
@@ -1465,6 +1510,7 @@ jobs:
         with:
           path: wendyos
           ref: ${{ inputs.version }}
+          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -1478,6 +1524,22 @@ jobs:
           pattern: manifest-entry-*
           path: manifest-entries
           merge-multiple: true
+
+      # A later release can be promoted while this one builds; moving latest
+      # now would roll every device back to the release it replaced. The
+      # checkout above is fresh, so it sees tags pushed during the build.
+      - name: Check this release is still the newest
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ needs.detect-changes.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/wendyos"
+          NEWEST=$(bash scripts/release-version.sh current origin/main)
+          if [[ "$TAG" != "$NEWEST" ]]; then
+            echo "::error::$TAG was superseded by $NEWEST while it built; latest stays on $NEWEST"
+            exit 1
+          fi
 
       - name: Update master manifest
         run: |
@@ -1535,6 +1597,40 @@ jobs:
           jq -s '.' "$RUNNER_TEMP/master-updates.jsonl" > "$RUNNER_TEMP/master-updates.json"
           "$RUNNER_TEMP/publisher" --master-manifest-batch "$RUNNER_TEMP/master-updates.json" --access-token "$TOKEN" </dev/null
           exit "$failed"
+
+  # A release is announced once devices are offered it: every board built and
+  # latest moved. A marker on the GitHub release makes that once per release,
+  # whichever run completes it; re-runs and one-board rebuilds stay quiet.
+  announce:
+    name: Announce release
+    needs: [detect-changes, build, promote]
+    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.build.result == 'success' && needs.promote.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Send Discord announcement
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_RELEASE_WEBHOOK_URL }}
+          TAG: ${{ needs.detect-changes.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ -z "${DISCORD_WEBHOOK_URL}" ]] && exit 0
+          MARKER='<!-- wendyos: announced -->'
+          BODY=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body)
+          if grep -F "$MARKER" <<<"$BODY" >/dev/null; then
+            echo "$TAG was already announced"
+            exit 0
+          fi
+          RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          jq -n --arg msg "**WendyOS ${TAG}** is out! Full changelog and downloads: ${RELEASE_URL}" '{content: $msg}' | \
+            curl -fsS -o /dev/null \
+              -H "Content-Type: application/json" \
+              -d @- \
+              "$DISCORD_WEBHOOK_URL"
+          # Recorded after the post: a failed post can be retried by a re-run.
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes "$BODY"$'\n\n'"$MARKER"
 
   required-ci:
     name: Required CI

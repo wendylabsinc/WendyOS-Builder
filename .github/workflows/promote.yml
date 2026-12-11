@@ -3,12 +3,18 @@ name: Promote Nightly to Release
 on:
   workflow_dispatch:
     inputs:
-      release_tag:
-        description: "Release version to create, e.g. 1.2.3 (no 'v' prefix; one is stripped if given)"
+      bump:
+        description: "Which part of the latest release to bump"
+        type: choice
+        options: [minor, patch, major]
+        default: minor
+      version:
+        description: "Exact version instead, e.g. 0.23.0 (overrides bump; must be the next patch, minor or major, or an unfinished release tag to finish)"
         type: string
-        required: true
+        required: false
+        default: ""
       source_nightly:
-        description: "Nightly tag to promote from (empty = most recent nightly-* tag)"
+        description: "Nightly tag to promote from (empty = the newest nightly on main)"
         type: string
         required: false
         default: ""
@@ -23,9 +29,14 @@ on:
         required: false
         default: false
 
+# One release at a time: two runs would both pick the same next version.
+concurrency:
+  group: promote-release
+  cancel-in-progress: false
+
 jobs:
   promote:
-    name: Promote ${{ inputs.source_nightly || 'latest nightly' }} to ${{ inputs.release_tag }}
+    name: Promote ${{ inputs.source_nightly || 'latest nightly' }} (${{ inputs.version || inputs.bump }})
     permissions:
       contents: write
       actions: write
@@ -36,55 +47,133 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Validate release tag
+      - name: Resolve nightly commit
         env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
-        run: |
-          set -euo pipefail
-          # Versions are plain MAJOR.MINOR.PATCH everywhere (git tags, GitHub
-          # releases, GCS manifests). Strip a leading 'v' typed out of habit.
-          TAG="${RELEASE_TAG#v}"
-          if [[ ! "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "ERROR: release_tag must be MAJOR.MINOR.PATCH (got: $RELEASE_TAG)"
-            exit 1
-          fi
-          echo "TAG=$TAG" >> "$GITHUB_ENV"
-
-      - name: Resolve nightly commit and push release tag
-        env:
-          GH_TOKEN: ${{ github.token }}
           SOURCE_NIGHTLY: ${{ inputs.source_nightly }}
+          VERSION_INPUT: ${{ inputs.version }}
         run: |
           set -euo pipefail
           git fetch --tags --quiet
 
-          # Default to the most recent nightly: nightly-YYYYMMDDTHHMMSS sorts
-          # chronologically as a string.
-          if [[ -z "$SOURCE_NIGHTLY" ]]; then
-            SOURCE_NIGHTLY=$(git tag -l 'nightly-*' | sort | tail -1)
+          # Main's own states: a feature commit merged with a merge commit is
+          # an ancestor of main, but main never was that commit.
+          MAIN_LINE=$(mktemp)
+          git rev-list --first-parent origin/main > "$MAIN_LINE"
+
+          # version= naming an existing tag resumes that release on its own
+          # commit. Otherwise default to main's newest commit with a nightly:
+          # not the newest tag name, as a manual build of any ref (an older main
+          # commit, a branch) also makes one.
+          VERSION_TAG="${VERSION_INPUT#v}"
+          if [[ -n "$VERSION_TAG" ]] && git rev-parse -q --verify "refs/tags/${VERSION_TAG}" >/dev/null; then
+            if [[ -n "$SOURCE_NIGHTLY" && "$(git rev-parse "refs/tags/${SOURCE_NIGHTLY}^{commit}")" \
+                  != "$(git rev-parse "refs/tags/${VERSION_TAG}^{commit}")" ]]; then
+              echo "::error::$VERSION_TAG is already tagged on another commit than $SOURCE_NIGHTLY; leave source_nightly empty to finish it"
+              exit 1
+            fi
+            SOURCE_NIGHTLY="$VERSION_TAG"
+            echo "Resuming $VERSION_TAG on the commit it was tagged on"
+          elif [[ -z "$SOURCE_NIGHTLY" ]]; then
+            NIGHTLIES=$(mktemp)
+            git for-each-ref --format='%(if)%(*objectname)%(then)%(*objectname)%(else)%(objectname)%(end) %(refname:strip=2)' \
+              'refs/tags/nightly-*' > "$NIGHTLIES"
+            while read -r c; do
+              SOURCE_NIGHTLY=$(awk -v c="$c" '$1 == c {print $2}' "$NIGHTLIES" | sort | tail -1)
+              [[ -z "$SOURCE_NIGHTLY" ]] || break
+            done < "$MAIN_LINE"
             if [[ -z "$SOURCE_NIGHTLY" ]]; then
-              echo "ERROR: no nightly-* tags found; pass source_nightly explicitly."
+              echo "ERROR: no nightly-* tags on main; pass source_nightly explicitly."
               exit 1
             fi
             echo "Resolved latest nightly: $SOURCE_NIGHTLY"
           fi
 
           SHA=$(git rev-parse "refs/tags/${SOURCE_NIGHTLY}^{commit}")
-          echo "Promoting commit $SHA ($SOURCE_NIGHTLY) to $TAG"
 
-          # The tag-triggered release build publishes with the tag as the
-          # version and fails if it disagrees with DISTRO_VERSION baked into
-          # the image. Catch that here, before any tag exists.
-          DISTRO_VERSION=$(git show "$SHA:conf/distro/wendyos.conf" | grep 'DISTRO_VERSION' | head -1 | sed 's/.*"\(.*\)"/\1/')
-          if [[ "$TAG" != "$DISTRO_VERSION" ]]; then
-            echo "ERROR: release tag $TAG != DISTRO_VERSION=$DISTRO_VERSION at $SOURCE_NIGHTLY ($SHA)."
-            echo "Bump DISTRO_VERSION in conf/distro/wendyos.conf, let a nightly build, then promote that."
+          # An older tree's build.yml still requires tag == DISTRO_VERSION, or
+          # its distro ignores the tag; the version class arrives last.
+          if ! git cat-file -e "${SHA}:classes/wendyos-version.bbclass" 2>/dev/null; then
+            echo "::error::$SOURCE_NIGHTLY predates releasing by tag; promote a newer nightly"
             exit 1
           fi
 
-          if git rev-parse "refs/tags/${TAG}" >/dev/null 2>&1 || \
-             git ls-remote --exit-code origin "refs/tags/${TAG}" >/dev/null 2>&1; then
-            echo "Tag $TAG already exists, skipping create/push."
+          # Only reviewed code: a manual build of any ref also makes a nightly
+          # tag, so the commit must be on main and contain main's last release.
+          if ! grep -xF "$SHA" "$MAIN_LINE" >/dev/null; then
+            echo "::error::$SOURCE_NIGHTLY ($SHA) is not on main"
+            exit 1
+          fi
+          if MAIN_LATEST=$(bash scripts/release-version.sh current origin/main 2>/dev/null) \
+             && ! git merge-base --is-ancestor "refs/tags/$MAIN_LATEST" "$SHA"; then
+            echo "::error::$SOURCE_NIGHTLY is older than release $MAIN_LATEST"
+            exit 1
+          fi
+          echo "SOURCE_NIGHTLY=$SOURCE_NIGHTLY" >> "$GITHUB_ENV"
+          echo "SHA=$SHA" >> "$GITHUB_ENV"
+
+      - name: Pick release version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUMP: ${{ inputs.bump }}
+          VERSION_INPUT: ${{ inputs.version }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          # A release is finished once its build was dispatched, the last step.
+          built() {
+            local n
+            n=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build.yml --branch "$1" \
+                  --limit 1 --json databaseId --jq length) \
+              || { echo "::error::cannot list build runs for $1"; exit 1; }
+            [[ "$n" -gt 0 ]]
+          }
+
+          LATEST=$(bash scripts/release-version.sh current origin/main 2>/dev/null) || LATEST=""
+
+          # A hand-made tag that is no real bump (2.3.0 for 0.23.0) had its own
+          # build refused; bumping from it would make it every later version's base.
+          if [[ -n "$LATEST" ]] && ! bash scripts/release-version.sh check "$LATEST" origin/main 2>/dev/null; then
+            echo "::error::release tag $LATEST is not a real bump of the release before it; delete it first"
+            exit 1
+          fi
+
+          # No new release may step over a half-finished one (a re-run after a
+          # newer nightly landed); finishing it needs its exact version.
+          if [[ -n "$LATEST" && "${VERSION_INPUT#v}" != "$LATEST" ]] \
+             && ! git tag --points-at "$SHA" | grep -qxF "$LATEST" && ! built "$LATEST"; then
+            echo "::error::$LATEST was tagged but never built; run again with version=$LATEST"
+            exit 1
+          fi
+
+          # The build stamps the tag into the image, so no version lives in the
+          # tree. A re-run on a commit that already has its tag reuses it.
+          TAG=$(bash scripts/release-version.sh next "${VERSION_INPUT:-$BUMP}" "$SHA")
+          # A re-run retries the release its first attempt started; it must not
+          # cut a new one because a newer nightly landed in between.
+          if [[ "${RUN_ATTEMPT:-1}" -gt 1 ]] && ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "::error::this is a re-run and would cut a new release $TAG; start a new promote run for that"
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null && built "$TAG"; then
+            echo "::error::$TAG is already released; to retry its build, re-run that build.yml run"
+            exit 1
+          fi
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "Releasing $TAG from $SOURCE_NIGHTLY ($SHA)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Push release tag
+        run: |
+          set -euo pipefail
+          # Resuming is only right when the existing tag is on this commit.
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            if [[ "$(git rev-parse "refs/tags/${TAG}^{commit}")" != "$SHA" ]]; then
+              echo "::error::tag $TAG already exists on another commit"
+              exit 1
+            fi
+            echo "Tag $TAG already on $SHA, skipping create/push."
+          elif git ls-remote --exit-code origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::error::tag $TAG appeared on origin during this run; run promote again"
+            exit 1
           else
             git tag "$TAG" "$SHA"
             git push origin "$TAG"
@@ -110,27 +199,26 @@ jobs:
       - name: Trigger release build
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
           DEBUG_FLAG: ${{ inputs.debug }}
           SSHD_FLAG: ${{ inputs.sshd }}
         run: |
           # GITHUB_TOKEN tag pushes don't trigger other workflows (GitHub limitation),
           # so we explicitly dispatch build.yml on the release tag here.
           gh workflow run build.yml \
-            --ref "$RELEASE_TAG" \
+            --ref "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --field debug="$DEBUG_FLAG" \
             --field sshd="$SSHD_FLAG"
 
-      - name: Send Discord announcement
-        if: steps.create_release.outputs.created == 'true'
-        env:
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_RELEASE_WEBHOOK_URL }}
-        run: |
-          [[ -z "${DISCORD_WEBHOOK_URL}" ]] && exit 0
-          RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
-          jq -n --arg msg "**WendyOS ${TAG}** is out! Full changelog and downloads: ${RELEASE_URL}" '{content: $msg}' | \
-            curl -fsS -o /dev/null \
-              -H "Content-Type: application/json" \
-              -d @- \
-              "$DISCORD_WEBHOOK_URL"
+          # The next promote decides "already released" from this run, so wait
+          # until GitHub lists it.
+          for _ in $(seq 1 24); do
+            n=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build.yml --branch "$TAG" \
+                  --limit 1 --json databaseId --jq length) || n=0
+            [[ "$n" -gt 0 ]] && exit 0
+            sleep 5
+          done
+          # Unlisted, it would count as never built and the next promote would
+          # dispatch the same release again.
+          echo "::error::the build.yml run for $TAG is not listed after 2 minutes; check Actions before promoting again"
+          exit 1
