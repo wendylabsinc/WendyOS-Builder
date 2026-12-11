@@ -89,9 +89,12 @@ on:
       - 'scripts/kernel_config_identity_test.py'
       - 'classes/native-driver-check.bbclass'
       - 'scripts/pack-sysext.sh'
+      - 'scripts/pack_sysext_test.py'
       - 'scripts/driver_supports_device.py'
       - 'scripts/driver_supports_device_test.py'
       - 'scripts/driver_activation_test.py'
+      - 'scripts/driver_inputs.py'
+      - 'scripts/driver_inputs_test.py'
       - 'scripts/driver_manifest_test.py'
       - 'drivers/**'
       - 'scripts/driver_devkit_test.py'
@@ -240,9 +243,12 @@ on:
       - 'scripts/kernel_config_identity_test.py'
       - 'classes/native-driver-check.bbclass'
       - 'scripts/pack-sysext.sh'
+      - 'scripts/pack_sysext_test.py'
       - 'scripts/driver_supports_device.py'
       - 'scripts/driver_supports_device_test.py'
       - 'scripts/driver_activation_test.py'
+      - 'scripts/driver_inputs.py'
+      - 'scripts/driver_inputs_test.py'
       - 'scripts/driver_manifest_test.py'
       - 'drivers/**'
       - 'scripts/driver_devkit_test.py'
@@ -554,8 +560,17 @@ jobs:
       - name: Run driver build and pack validation tests
         run: python3 -m unittest scripts/driver_manifest_test.py scripts/driver_native_test.py
 
+      - name: Run driver input helper tests
+        run: python3 -m unittest scripts/driver_inputs_test.py
+
       - name: Run driver activation tests
         run: python3 -m unittest scripts/driver_activation_test.py
+
+      - name: Run driver pack tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y squashfs-tools
+          python3 -m unittest scripts/pack_sysext_test.py
 
       - name: Run driver devkit selection tests
         run: python3 -m unittest scripts/driver_devkit_test.py

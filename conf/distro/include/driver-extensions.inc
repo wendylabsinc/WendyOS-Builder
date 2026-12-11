@@ -8,6 +8,8 @@
 #                               add-ons found on /data.
 #   - wendyos-kernel-devkit:    the out-of-tree build kit, deployed next to
 #                               the image and not installed in it.
+#   - <name>-builtin:           the add-ons in WENDYOS_BUILTIN_DRIVERS,
+#                               installed dormant in the image.
 
 # systemd-sysext is off by default in oe-core. Scope to the systemd recipe
 # (:pn-systemd): this inc is required at distro scope, so a bare :append would
@@ -25,3 +27,8 @@ IMAGE_INSTALL:append:pn-wendyos-image = " wendyos-sysext-apply"
 # do_populate_sysroot, which never reaches the devkit's deploy task and leaves
 # DEPLOY_DIR_IMAGE without the tarball.
 EXTRA_IMAGEDEPENDS:append:pn-wendyos-image = " wendyos-kernel-devkit:do_deploy"
+
+# Add-ons bundled into the image (WENDYOS_BUILTIN_DRIVERS), plus the list of
+# them the publisher records next to the image.
+IMAGE_INSTALL:append:pn-wendyos-image = " ${@' '.join(n + '-builtin' for n in (d.getVar('WENDYOS_BUILTIN_DRIVERS') or '').split())}"
+EXTRA_IMAGEDEPENDS:append:pn-wendyos-image = " wendyos-builtin-drivers-list:do_deploy"
