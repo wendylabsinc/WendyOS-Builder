@@ -119,8 +119,7 @@ def windows():
 
 
 # Without busybox or a host block device these cases are skipped, except when CI is set: there
-# they fail instead. CI does not run this file yet: scripts-ci.yml names each test it runs, and
-# this one also needs the pinned openembedded-core checkout next to this repository.
+# they fail instead.
 @unittest.skipIf(MISSING and not os.environ.get("CI"), MISSING)
 class InitramfsCase(unittest.TestCase):
     def setUp(self):
