@@ -118,3 +118,7 @@ wendyos_check_usb_peripherals() {
             bbfatal "USB peripherals: $symbol must be modular for ${MACHINE}"
     done
 }
+
+# SocketCAN, shared with the other kernel bbappends. Off on Qualcomm boards
+# (see qcom-distro.inc).
+require ${@'recipes-kernel/linux/can.inc' if d.getVar('WENDYOS_CAN') == '1' else ''}
