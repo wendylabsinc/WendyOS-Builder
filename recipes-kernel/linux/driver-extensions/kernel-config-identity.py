@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Include a reproducible resolved-config fingerprint in the kernel release."""
+"""Include a reproducible fingerprint of the resolved config and the applied
+patches in the kernel release."""
 
 import argparse
 import hashlib
@@ -8,7 +9,7 @@ from pathlib import Path
 import re
 
 
-def update(config: Path) -> str:
+def update(config: Path, patches: str = '') -> str:
     text = config.read_text()
     options = {}
     for line in text.splitlines():
@@ -31,7 +32,11 @@ def update(config: Path) -> str:
     if 'CONFIG_MODULE_SIG_KEY' in options:
         options['CONFIG_MODULE_SIG_KEY'] = '"<module-signing-key>"'
     canonical = ''.join(name + '=' + value + '\n' for name, value in sorted(options.items()))
-    digest = hashlib.sha256(('wendyos-kernel-config-v1\n' + canonical).encode()).hexdigest()[:16]
+    if patches and not re.fullmatch(r'[0-9a-f]{64}', patches):
+        raise ValueError('patch digest must be a sha256 hex digest')
+    # The source commit and patch count alone miss an edited patch.
+    header = 'wendyos-kernel-config-v2\npatches=' + patches + '\n' if patches else 'wendyos-kernel-config-v1\n'
+    digest = hashlib.sha256((header + canonical).encode()).hexdigest()[:16]
     suffix = prefix + '-cfg' + digest
     updated = re.sub(r'^CONFIG_LOCALVERSION=.*$',
                      lambda match: 'CONFIG_LOCALVERSION=' + json.dumps(suffix), text, flags=re.MULTILINE)
@@ -42,10 +47,11 @@ def update(config: Path) -> str:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--patches', default='', help='sha256 of the applied patches, in order')
     parser.add_argument('config', type=Path)
     args = parser.parse_args()
     try:
-        print(update(args.config))
+        print(update(args.config, args.patches))
     except (KeyError, OSError, ValueError) as error:
         parser.error(str(error))
 
