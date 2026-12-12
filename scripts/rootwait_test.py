@@ -1,5 +1,5 @@
-"""Run the shipped x86 initramfs root lookup under busybox, inside oe-core's own /init and
-root and finish modules, against a made-up /sys, made-up firmware variables and a made-up /dev."""
+"""Run the shipped initramfs root lookup under busybox, inside oe-core's own /init and root
+and finish modules, against a made-up /sys, made-up firmware variables and a made-up /dev."""
 
 import os
 from pathlib import Path
@@ -41,7 +41,7 @@ FRAMEWORK = framework()
 SHELLCHECK = shutil.which("shellcheck")
 BUSYBOX = shutil.which("busybox")
 
-# Commands of the busybox in the x86 initramfs (busybox.nosuid and busybox.suid --list):
+# Commands of the busybox in the initramfs (busybox.nosuid and busybox.suid --list):
 # the scripts may use nothing else.
 INITRD_APPLETS = set("""
 [ [[ addgroup adduser ascii ash awk base32 basename blkid bunzip2 bzcat bzip2 cat chattr chgrp chmod
@@ -398,6 +398,7 @@ reboot() {{
                         f"the shell ended without a reboot or a switch:\n{calls}\n{stderr}")
         self.calls = calls
         self.console = stdout
+        self.errors = stderr
         self.kmsg = records[0].decode().splitlines()
         return calls
 
@@ -512,6 +513,49 @@ class RootFormTests(InitramfsCase):
         self.cmdline(f"root={self.dev}/sda3 rootwait root=PARTLABEL=rootfsB rw")
         self.boot()
         self.assert_took("sda4")
+
+    def test_pi_sd_card(self):
+        # A Pi starts the kernel without EFI. The built cmdline.txt (rpi-cmdline.bb), then the
+        # boot script's own words. On a board the firmware's own words come before these:
+        # test_pi_nvme covers that.
+        shutil.rmtree(self.root / "sys/firmware")
+        self.node("mmcblk0p3")
+        self.cmdline("dwc_otg.lpm_enable=0 console=serial0,115200 root=/dev/mmcblk0p2 "
+                     "rootfstype=ext4 rootwait console=serial0,115200 modules-load=dwc2  "
+                     "logo.nologo net.ifnames=0 "
+                     f"root={self.dev}/mmcblk0p3 rootwait rw")
+        self.boot()
+        device = f"{self.dev}/mmcblk0p3"
+        self.assertEqual(self.errors, "")
+        self.assertEqual(self.probe(), [f"probe root={device} reboot=true"], self.kmsg)
+        # rootfstype=ext4 from cmdline.txt reaches the root module's mount.
+        self.assertIn(f"mount -text4 {device} {self.rootfs}", self.calls)
+        self.assertEqual(self.calls[-1], f"switch_root {self.rootfs} /sbin/init")
+        self.assertEqual(self.pauses(), 0, self.kmsg)
+        self.assertIn(f"<6>rootwait: took {device} for root={device} after 0.00 s", self.kmsg)
+
+    def test_pi_nvme(self):
+        # /proc/cmdline of a Pi 5 that booted WendyOS 0.16.2 from NVMe, with a made-up MAC
+        # address: the firmware's words, then cmdline.txt, then the boot script's words.
+        shutil.rmtree(self.root / "sys/firmware")
+        self.node("nvme0n1p4")
+        self.cmdline("reboot=w coherent_pool=1M 8250.nr_uarts=1 pci=pcie_bus_safe "
+                     "cgroup_disable=memory numa_policy=interleave "
+                     "nvme.max_host_mem_size_mb=0  numa=fake=8 system_heap.max_order=0 "
+                     "smsc95xx.macaddr=02:00:00:00:00:01 vc_mem.mem_base=0x3fc00000 "
+                     "vc_mem.mem_size=0x40000000  dwc_otg.lpm_enable=0 "
+                     "console=ttyAMA10,115200 root=/dev/mmcblk0p2 rootfstype=ext4 rootwait "
+                     "console=ttyAMA10,115200 modules-load=dwc2  logo.nologo net.ifnames=0 "
+                     f"root={self.dev}/nvme0n1p4 rootwait rw")
+        self.boot()
+        device = f"{self.dev}/nvme0n1p4"
+        # /init makes a shell variable of every word. None of them may stop it.
+        self.assertEqual(self.errors, "")
+        self.assertEqual(self.probe(), [f"probe root={device} reboot=true"], self.kmsg)
+        self.assertIn(f"mount -text4 {device} {self.rootfs}", self.calls)
+        self.assertEqual(self.calls[-1], f"switch_root {self.rootfs} /sbin/init")
+        self.assertEqual(self.pauses(), 0, self.kmsg)
+        self.assertIn(f"<6>rootwait: took {device} for root={device} after 0.00 s", self.kmsg)
 
 
 class ReportTests(InitramfsCase):

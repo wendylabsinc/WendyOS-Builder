@@ -20,6 +20,15 @@ LICENSE_FLAGS_ACCEPTED += "synaptics-killswitch"
 WENDYOS_RPI_UBOOT ?= "1"
 RPI_USE_U_BOOT = "${@'1' if d.getVar('WENDYOS_RPI_UBOOT') == '1' else '0'}"
 
+# The most memory the kernel may need after U-Boot loads it, in bytes. U-Boot
+# loads the kernel at 0x00080000 and moves it to the next 2 MiB boundary,
+# 0x00200000. The next buffer starts at 0x05400000 (scriptaddr in U-Boot's
+# board/raspberrypi/rpi/rpi.env), so the kernel may need at most the space
+# between the two. An update never rewrites the boot partition, so a device
+# keeps the U-Boot it was flashed with. A newer U-Boot cannot raise this limit
+# for devices already flashed.
+WENDYOS_KERNEL_MEM_MAX ?= "${@'0x05200000' if d.getVar('WENDYOS_RPI_UBOOT') == '1' else ''}"
+
 # No UEFI capsule on RPi (the A/B swap covers the rootfs; RPi firmware blobs
 # ride in the boot FAT).
 WENDYOS_UPDATE_BOOTLOADER ?= "0"
