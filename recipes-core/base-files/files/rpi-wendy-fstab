@@ -2,10 +2,12 @@
 # (wendyos-update OTA stack).
 #
 # Deliberately NO "/" entry: the rootfs slot is A/B and is mounted by the
-# kernel from the root= the boot script sets per slot, so a
-# fixed root device here would be wrong on the other slot. The boot script
-# mounts "/" READ-WRITE via `rw` in bootargs (every other WendyOS RPi fstab
-# mounts / with defaults = rw); systemd then uses the kernel-mounted root as-is.
+# kernel, or by the initramfs when the kernel carries one, from the root= the
+# boot script sets per slot, so a fixed root device here would be wrong on the
+# other slot. "/" is mounted READ-WRITE (every other WendyOS RPi fstab mounts /
+# with defaults = rw). Without an initramfs the `rw` in bootargs does that. The
+# initramfs does not read `rw`: it mounts read-write unless bootargs has `ro`
+# or `rootflags=` holds `ro`. systemd then uses the mounted root as-is.
 #
 # /var/volatile tmpfs: shipped by stock oe-core base-files (our custom fstab
 # replaces that file, so carry it). Keeps churny/volatile /var data in RAM,

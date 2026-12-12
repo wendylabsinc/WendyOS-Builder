@@ -471,6 +471,52 @@ install_bundled_kernel() {
 ROOTFS_POSTPROCESS_COMMAND += "${@oe.utils.ifelse(d.getVar('INITRAMFS_IMAGE') and d.getVar('INITRAMFS_IMAGE_BUNDLE') == '1', 'install_bundled_kernel', '')}"
 do_rootfs[depends] += "${@oe.utils.ifelse(d.getVar('INITRAMFS_IMAGE') and d.getVar('INITRAMFS_IMAGE_BUNDLE') == '1', 'virtual/kernel:do_deploy', '')}"
 
+# The boot loader places the kernel at a 2 MiB boundary. From there the kernel
+# needs image_size bytes, a field in the arm64 Image header. This includes
+# memory past the end of the file that the kernel uses as soon as it starts, so
+# the file size is too small to compare with the limit. The check reads the
+# kernel the boot loader loads from the slot: /boot/<kernel type> in the image.
+python check_kernel_mem () {
+    import os
+
+    rootfs = d.getVar('IMAGE_ROOTFS')
+    path = rootfs + '/boot/' + d.getVar('KERNEL_IMAGETYPE')
+    limit_text = d.getVar('WENDYOS_KERNEL_MEM_MAX')
+    try:
+        limit = int(limit_text, 0)
+    except ValueError:
+        bb.fatal('check_kernel_mem: WENDYOS_KERNEL_MEM_MAX is %r, which is not a number of bytes.' % limit_text)
+
+    if os.path.islink(path):
+        target = os.readlink(path)
+        if os.path.isabs(target):
+            path = rootfs + target
+        else:
+            path = os.path.join(os.path.dirname(path), target)
+    if not os.path.isfile(path):
+        bb.fatal('check_kernel_mem: the kernel %s is missing. '
+                 'The boot loader loads the kernel from /boot/%s in the slot.' % (path, d.getVar('KERNEL_IMAGETYPE')))
+
+    with open(path, 'rb') as f:
+        header = f.read(64)
+    if len(header) < 64 or header[56:60] != b'ARM\x64':
+        bb.fatal('check_kernel_mem: %s has no arm64 Image header. '
+                 'WENDYOS_KERNEL_MEM_MAX only applies to an arm64 Image.' % path)
+    need = int.from_bytes(header[16:24], 'little')
+    if need == 0:
+        bb.fatal('check_kernel_mem: the arm64 Image header of %s gives no image size. '
+                 'WENDYOS_KERNEL_MEM_MAX only applies to an arm64 Image that states its size.' % path)
+
+    if need > limit:
+        bb.fatal('check_kernel_mem: %s needs 0x%08x bytes of memory, more than WENDYOS_KERNEL_MEM_MAX (0x%08x) on %s. '
+                 'On a device, U-Boot would move the kernel over the next buffer in its memory. '
+                 'The limit comes from the memory layout of the U-Boot on devices already flashed, '
+                 'and an update does not replace that U-Boot.' % (path, need, limit, d.getVar('MACHINE')))
+    bb.note('check_kernel_mem: %s needs 0x%08x bytes of memory, the limit is 0x%08x' % (path, need, limit))
+}
+
+ROOTFS_POSTPROCESS_COMMAND += "${@oe.utils.ifelse(d.getVar('WENDYOS_KERNEL_MEM_MAX'), 'check_kernel_mem', '')}"
+
 # Optional runtime package management (rpm/dnf in the rootfs).
 # Disabled by default — image is updated atomically via the A/B OTA.
 # Set WENDYOS_ENABLE_PACKAGE_MANAGEMENT = "1" in local.conf or distro to enable.
