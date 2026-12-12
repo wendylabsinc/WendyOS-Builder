@@ -86,13 +86,14 @@ RECORD_MNT=/run/wendyos-data-record
 RECORD_NAME=.encryption
 
 # What the conversion carries across the wipe, as paths RELATIVE to /data.
-# A conversion destroys everything on /data, and these few files are what make
-# the device itself: the uuid and the name the fleet knows it by, the owner's
-# saved network connections, and the agent's cloud enrollment (device private
-# key, certificates, provisioning.json, and the hostname set by `wendy device
+# A conversion destroys everything on /data. The list keeps what makes the
+# device itself: the uuid and the name the fleet knows it by, the owner's saved
+# network connections, and the agent's cloud enrollment (device private key,
+# certificates, provisioning.json, and the hostname set by `wendy device
 # rename`). Without them the device comes back a stranger with no way onto the
 # network. Without the enrollment alone it keeps its uuid and name but is no
-# longer enrolled, and its cloud asset is orphaned.
+# longer enrolled, and its cloud asset is orphaned. The list also keeps every
+# other change made to /etc on the device (below).
 #
 # The conversion writes them into the new volume itself. Across the wipe they
 # wait on /config sealed to the TPM, so a power cut or a rollback cannot lose
@@ -103,6 +104,13 @@ RECORD_NAME=.encryption
 # uuid and name in /etc/wendyos, the NetworkManager connections, and
 # /etc/wendy-agent. A new bind there needs a matching entry here.
 #
+# The list must also cover the folder /data/etc-overlay/etc. The /etc overlay
+# keeps every other change made to /etc on the device there: a password set on
+# the device, its SSH host keys, and so on. Only etc-overlay/etc, not the
+# folder around it. systemd keeps the overlay's work folder beside it, in
+# etc-overlay/.systemd-etc-workdir, and the kernel empties that folder at every
+# mount, so it holds nothing worth carrying.
+#
 # Sealed, because /config is plain and writable by anyone holding the disk:
 # the device key and the Wi-Fi passwords must not be readable there. What
 # unseals is still checked (holds_only_identity) before it enters the volume.
@@ -110,7 +118,8 @@ PRESERVE_ITEMS="\
 etc/wendyos/device-uuid \
 etc/wendyos/device-name \
 etc/NetworkManager/system-connections \
-etc/wendy-agent"
+etc/wendy-agent \
+etc-overlay/etc"
 
 # ONE ARCHIVE, not a mirrored copy of the tree, because /config is FAT32 and
 # FAT can hold neither of the two things that matter here. Measured on a Thor:
@@ -1656,8 +1665,28 @@ preserve_identity() {
     # stderr deliberately NOT suppressed: tar and systemd-creds say nothing on
     # success, and when they fail their own message is the only clue why a
     # device was refused encryption.
+    #
+    # --xattrs is for the folder etc-overlay/etc. The overlay records a folder
+    # that was deleted and made again in the attribute trusted.overlay.opaque,
+    # and a renamed folder in trusted.overlay.redirect. Plain tar drops both.
+    # A restore would then bring back files of the image that the owner
+    # deleted, and empty a folder the owner renamed. GNU tar 1.35 with --xattrs
+    # stores every attribute when it packs. Which ones are set again is decided
+    # where the archive is unpacked (carry_identity, and restore_identity in
+    # setup-etc-binds.sh).
+    #
+    # --pax-option=delete=atime,delete=ctime,delete=mtime keeps the archive
+    # small. With --xattrs alone, tar writes a 1 KiB extra header for every
+    # member of every listed path, not only etc-overlay/etc, holding the access,
+    # change and modification times with fractions of a second. That doubles
+    # the size of small files against CRED_MAX. With the option a member gets
+    # an extra header only for its extended attributes, which are kept. What is
+    # lost is the fraction of a second of the modification time. The whole
+    # seconds stay in the main header. tar does not set the access time when it
+    # unpacks, and nothing can set the change time.
     if [ "$#" -gt 0 ]; then
-        (umask 077 && tar -C "$PRESERVE_MNT" --exclude="$PRESERVE_SKIP" -cf "$PRESERVE_TAR" "$@") \
+        (umask 077 && tar -C "$PRESERVE_MNT" --exclude="$PRESERVE_SKIP" --xattrs \
+            --pax-option=delete=atime,delete=ctime,delete=mtime -cf "$PRESERVE_TAR" "$@") \
             || _why="could not pack the device identity into $PRESERVE_TAR"
     fi
 
@@ -1670,7 +1699,7 @@ preserve_identity() {
     if [ -z "$_why" ] && [ "$#" -gt 0 ]; then
         _size=$(stat -c %s "$PRESERVE_TAR" 2>/dev/null) || _size=0
         if [ "$_size" -gt "$CRED_MAX" ]; then
-            _why="the device identity is $_size bytes, more than the $CRED_MAX a TPM-sealed credential holds"
+            _why="the device identity and the changes made to /etc on the device are $_size bytes, more than the $CRED_MAX a TPM-sealed credential holds"
         elif ! seal_identity; then
             _why="could not seal the device identity to the TPM in $PRESERVE_CRED"
         fi
@@ -1721,14 +1750,38 @@ seal_identity() {
     return 1
 }
 
-# 0 when every member of the archive $1 is a regular file or a directory at or
-# under one of $PRESERVE_ITEMS. Unsealing proves no origin: anything that boots
-# on the device, or knows the TPM's public storage key, can make a credential.
+# 0 when every member of the archive $1 is at or under one of $PRESERVE_ITEMS
+# and is a regular file or a directory. Below etc-overlay/etc a member may also
+# be a symbolic link, or a character device 0,0, which is how the overlay
+# records a deleted file of the image. Unsealing proves no origin: anything
+# that boots on the device, or knows the TPM's public storage key, can make a
+# credential.
+#
+# Accepting links is safe only while two things hold. First, tar unpacks
+# without -P (--absolute-names). GNU tar 1.35 then first makes a link whose
+# target is absolute or contains .. as an empty placeholder file, and makes
+# the real link only after all other members (extract_symlink in tar's
+# src/extract.c), so no member of the same run is written through it. Never
+# add -P to the unpacking calls. Second, carry_identity unpacks the archive
+# once, into a new empty volume. A second run into the same folder finds the
+# links of the first, and tar writes a member below such a link through it.
+#
+# The type of each member is read together with its name from its line of
+# `tar -tv`. --numeric-owner keeps spaces out of the owner column. tar prints a
+# newline in a name as \n, so each member is one line. A line of any other
+# shape is refused: a date that is not YYYY-MM-DD HH:MM followed by one space
+# (tar prints a time it cannot convert as a number, and pads every date after a
+# longer one), or a link line with " -> " twice, where the name cannot be told
+# apart from the target.
 holds_only_identity() {
     _names=$(tar -tf "$1" 2>/dev/null) || return 1
-    _types=$(tar -tvf "$1" 2>/dev/null | cut -c1) || return 1
+    _list=$(tar --numeric-owner -tvf "$1" 2>/dev/null) || return 1
     _allowed=$(printf '%s' "$PRESERVE_ITEMS" | tr -s ' ' '|')
-    printf '%s\n' "$_types" | grep -q '[^-d]' && return 1
+    _head='[-rwxsStT]{9} [0-9]+/[0-9]+ +'
+    _below=' [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} etc-overlay/etc/.'
+    printf '%s\n' "$_list" |
+        grep -Evq "^[-d]|^l${_head}[0-9]+${_below}.* -> |^c${_head}0,0${_below}" && return 1
+    printf '%s\n' "$_list" | grep -q '^l.* -> .* -> ' && return 1
     printf '%s\n' "$_names" | grep -Eq '(^|/)\.\.(/|$)' && return 1
     printf '%s\n' "$_names" | grep -Evq "^(${_allowed})(/|\$)" && return 1
     return 0
@@ -1742,7 +1795,11 @@ carry_identity() {
         return 1
     fi
     _rc=0
-    tar -C "$RECORD_MNT" -xpf "$PRESERVE_TAR" || _rc=1
+    # GNU tar 1.35 with --xattrs sets only user.* attributes when it unpacks,
+    # unless --xattrs-include names others. The overlay's attributes are
+    # trusted.overlay.* (see preserve_identity). Setting a trusted.* attribute
+    # needs root with CAP_SYS_ADMIN.
+    tar -C "$RECORD_MNT" -xpf "$PRESERVE_TAR" --xattrs --xattrs-include='trusted.overlay.*' || _rc=1
     sync 2>/dev/null || _rc=1
     umount "$RECORD_MNT" 2>/dev/null || _rc=1
     rmdir "$RECORD_MNT" 2>/dev/null || true
