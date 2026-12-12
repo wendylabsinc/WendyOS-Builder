@@ -23,6 +23,10 @@ IDENTITY_CRED_NAME="wendyos-identity"
 # nothing proves where it came from.
 LEGACY_TAR="${BACKUP_DIR}/configuration.tar"
 
+# 10-data.conf skips the /etc overlay while this file exists. The path must
+# match the condition there.
+RESTORE_FAILED="/run/wendyos/etc-restore-failed"
+
 # The TPM that unseals IDENTITY_CRED; the Jetson fTPM appears seconds into boot.
 TPM_DEV=/dev/tpmrm0
 TPM_WAIT=90
@@ -189,6 +193,13 @@ restore_identity() {
         then
             log_error "Phase 0: failed to extract ${cred}, keeping it for the next boot"
             rc=1
+
+            if install -d -m 0755 "$(dirname "${RESTORE_FAILED}")" && touch "${RESTORE_FAILED}"
+            then
+                log_info "Phase 0: wrote ${RESTORE_FAILED}, the /etc overlay is skipped on this boot"
+            else
+                log_error "Phase 0: failed to write ${RESTORE_FAILED}, the /etc overlay will be laid over the partly restored /data/etc-overlay/etc"
+            fi
         fi
     fi
     rm -f "$plain"
