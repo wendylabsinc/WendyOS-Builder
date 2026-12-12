@@ -64,8 +64,9 @@ debug image. This is a recovery case: a CI pull-request image still opens a
 root shell on its console (see "Debug builds"), and a release image is
 reflashed. A password set during such a boot goes into the
 slot's own `/etc` and is hidden again once `/data` is mounted. The same holds
-for a boot after the one-time conversion to an encrypted `/data` when the
-saved `/data` content could not be put back. The next boot tries again.
+for a boot after a conversion to an encrypted `/data` that did not finish,
+when the saved `/data` content could not be unpacked: that boot lays no
+overlay, although `/data` is mounted. The next boot tries again.
 
 The conversion to an encrypted `/data` carries the overlay's folder across, so
 the password is kept. Any other wipe of `/data` removes it, and the device must

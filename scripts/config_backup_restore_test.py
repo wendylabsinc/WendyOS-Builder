@@ -75,6 +75,8 @@ class ConfigBackupRestoreTest(unittest.TestCase):
         self.tpm = root / 'tpmrm0'
         self.calls = root / 'calls'
         self.shredded = root / 'shredded'
+        # Not under self.run: tests check that the restore leaves nothing there.
+        self.restore_failed = root / 'marker/wendyos/etc-restore-failed'
         for d in (self.data, self.cred.parent, self.run, self.bin):
             d.mkdir(parents=True)
         self.tpm.touch()
@@ -98,6 +100,7 @@ class ConfigBackupRestoreTest(unittest.TestCase):
             TPM_DEV="{self.tpm}"
             RUN_DIR="{self.run}"
             SYS_DEV_BLOCK="{self.sys}"
+            RESTORE_FAILED="{self.restore_failed}"
             shred() {{ printf '%s\\n' "$*" >> "{self.shredded}"; command shred "$@"; }}
             {call}
         '''
@@ -218,6 +221,35 @@ class ConfigBackupRestoreTest(unittest.TestCase):
         self.assertIn('failed to extract', result.stderr)
         self.assertTrue(self.cred.exists())
         self.assertEqual(list(self.run.iterdir()), [])
+
+    def test_failed_extract_skips_the_etc_overlay(self):
+        self.cred.write_bytes(sealed(b'not a tar archive' * 64))
+        result = self.restore()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(self.restore_failed.is_file(), 'the /etc overlay would be laid')
+        self.assertIn('the /etc overlay is skipped on this boot', result.stdout)
+
+    def test_etc_overlay_is_skipped_only_when_extracting_failed(self):
+        good = archive({'etc/wendyos/device-uuid': b'0b9e8a52\n'})
+        # name: (credential, what the restore must say)
+        cases = {'a complete restore': (sealed(good), 'restore complete'),
+                 'a credential that does not unseal': (sealed(good, key='null'), 'does not unseal'),
+                 'no room in /run': (sealed(good), 'no room in /run'),
+                 'no credential': (None, '')}
+        for name, (content, said) in cases.items():
+            with self.subTest(name):
+                self.cred.unlink(missing_ok=True)
+                self.restore_failed.unlink(missing_ok=True)
+                if content is not None:
+                    self.cred.write_bytes(content)
+                if name == 'no room in /run':
+                    self.run.rmdir()
+                try:
+                    result = self.restore()
+                finally:
+                    self.run.mkdir(exist_ok=True)
+                self.assertIn(said, result.stdout + result.stderr)
+                self.assertFalse(self.restore_failed.exists(), 'nothing failed to unpack, so the overlay stays on')
 
     def test_waits_for_the_tpm_only_when_it_is_absent(self):
         self.cred.write_bytes(sealed(archive({'etc/wendyos/device-uuid': b'0b9e8a52\n'})))
