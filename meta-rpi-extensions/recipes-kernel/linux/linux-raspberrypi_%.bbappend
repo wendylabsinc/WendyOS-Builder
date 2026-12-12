@@ -22,7 +22,7 @@ SRC_URI:append:rpi = " file://panic.cfg"
 # Our initramfs mounts a plain ext4 partition and needs none of them. Leaving it
 # out keeps these options as the rest of the kernel config sets them, and so
 # keeps the driver add-ons matching the kernel.
-SRC_URI:remove:raspberrypi5 = "file://initramfs-image-bundle.cfg"
+SRC_URI:remove:rpi = "file://initramfs-image-bundle.cfg"
 
 SRC_URI += "file://0001-dwc2-force-g_dma-false-for-BCM2712-in-peripheral-mod.patch"
 SRC_URI += "file://0002-bluetooth-l2cap-release-ident-for-le-credits.patch"

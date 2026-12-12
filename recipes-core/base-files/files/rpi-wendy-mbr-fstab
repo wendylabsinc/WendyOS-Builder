@@ -7,10 +7,12 @@
 # the GPT variant: MBR has no partition names for that link's rule to match.
 # /data uses the udev alias /dev/wendyos/data, the same as the GPT variant.
 #
-# Deliberately NO "/" entry: the rootfs slot is A/B and is mounted by the kernel
-# from the root= that boot.scr sets per slot, so a fixed root device here
-# would be wrong on the other slot. The boot script mounts "/" READ-WRITE via
-# `rw` in bootargs.
+# Deliberately NO "/" entry: the rootfs slot is A/B and is mounted by the
+# kernel, or by the initramfs when the kernel carries one, from the root= that
+# boot.scr sets per slot, so a fixed root device here would be wrong on the
+# other slot. "/" is mounted READ-WRITE. Without an initramfs the `rw` in
+# bootargs does that. The initramfs does not read `rw`: it mounts read-write
+# unless bootargs has `ro` or `rootflags=` holds `ro`.
 #
 # /boot is the shared FAT boot partition (firmware + u-boot + boot.scr +
 # uboot.env). It must stay mounted: the ubootenv connector edits /boot/uboot.env
