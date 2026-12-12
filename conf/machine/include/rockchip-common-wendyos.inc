@@ -11,6 +11,27 @@ KERNEL_IMAGETYPE = "Image"
 KERNEL_DTBVENDORED = "0"
 WENDYOS_ROCKCHIP_DTB = "${@os.path.basename(d.getVar('KERNEL_DEVICETREE').split()[0])}"
 
+# The initramfs is built into the kernel. The boot script loads /boot/Image
+# from the booted slot, and OTA never rewrites the script, so the initramfs
+# must travel inside that kernel file. install_bundled_kernel in
+# recipes-core/images/wendyos-image.bb puts the combined kernel into /boot.
+INITRAMFS_IMAGE ?= "wendyos-initramfs"
+INITRAMFS_IMAGE_BUNDLE ?= "1"
+
+# The most memory the kernel may need after U-Boot loads it, in bytes. On the
+# RK3588 and RK3588S, U-Boot loads the kernel at 0x02000000 (kernel_addr_r in
+# U-Boot's include/configs/rk3588_common.h). That is on a 2 MiB boundary, so
+# U-Boot does not move it. The next address given to something else is
+# 0x08400000, where Rockchip's OP-TEE for this chip is loaded when U-Boot
+# carries one (BL32 in rkbin's RKTRUST/RK3588TRUST.ini). Our U-Boot carries
+# none today, and the device tree at 0x12000000 (fdt_addr_r) is the next
+# memory the boot script uses. The limit keeps OP-TEE's place free, so kernels
+# built now still boot on a device later flashed with a U-Boot that carries
+# OP-TEE. OTA never rewrites the boot loader, so a device keeps the U-Boot it
+# was flashed with. A newer U-Boot cannot raise this limit for devices already
+# flashed.
+WENDYOS_KERNEL_MEM_MAX ?= "0x06400000"
+
 # The defconfig builds Ethernet, Wi-Fi, GPU and the USB PHYs as modules.
 MACHINE_EXTRA_RRECOMMENDS += "kernel-modules"
 

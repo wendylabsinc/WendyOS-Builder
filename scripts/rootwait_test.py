@@ -616,6 +616,36 @@ class RootFormTests(InitramfsCase):
                                      root=f"PARTUUID={ids[4][1]}")
         self.assertEqual(errors[1], "<3>rootwait: candidates (disk/partition): sda/sda4 sdb/sdb4")
 
+    def test_orange_pi_sd_card_and_emmc(self):
+        # The bootargs of the Orange Pi 5 Pro's boot script (boot-ab-rockchip.cmd.in) in a
+        # release build: the microSD is mmc 1 and the eMMC mmc 0. The board starts the kernel
+        # without EFI. /init makes bootparam_rootwait=60 of rootwait=60 and nothing reads it:
+        # the module's own 60 seconds bound the wait.
+        shutil.rmtree(self.root / "sys/firmware")
+        for partition in ("mmcblk1p3", "mmcblk0p4"):
+            with self.subTest(partition=partition):
+                self.node(partition)
+                device = f"{self.dev}/{partition}"
+                self.cmdline(f"console=tty0 root={device} rootwait=60 rw panic=10")
+                self.boot()
+                self.assertEqual(self.errors, "")
+                # No rootfstype=: the root module's mount names no type.
+                self.assert_took(partition)
+                self.assertIn(f"<6>rootwait: took {device} for root={device} after 0.00 s",
+                              self.kmsg)
+
+    def test_orange_pi_nvme(self):
+        # As above, from NVMe, in a debug build: the debug UART comes last.
+        shutil.rmtree(self.root / "sys/firmware")
+        self.node("nvme0n1p4")
+        device = f"{self.dev}/nvme0n1p4"
+        self.cmdline(f"console=tty0 console=ttyS2,1500000n8 root={device} rootwait=60 rw "
+                     "panic=10")
+        self.boot()
+        self.assertEqual(self.errors, "")
+        self.assert_took("nvme0n1p4")
+        self.assertIn(f"<6>rootwait: took {device} for root={device} after 0.00 s", self.kmsg)
+
 
 class ReportTests(InitramfsCase):
     """R1: GRUB reported the partition it was loaded from; its disk is the boot disk."""

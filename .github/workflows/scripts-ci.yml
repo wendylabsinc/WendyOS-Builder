@@ -550,9 +550,9 @@ jobs:
           git -C "$oecore" fetch -q --depth 1 "$URL_OECORE" "$SRCREV_OECORE"
           git -C "$oecore" checkout -q FETCH_HEAD
 
-      # The root lookup runs as PID 1 on the x86 PC, the VMs and the Raspberry Pi boards: a
-      # mistake there is a unit that never boots. The test runs it inside oe-core's own /init,
-      # so a new pin is checked too.
+      # The root lookup runs as PID 1 on the x86 PC, the VMs, the Raspberry Pi boards and the
+      # Orange Pi 5 Pro: a mistake there is a unit that never boots. The test runs it inside
+      # oe-core's own /init, so a new pin is checked too.
       - name: Check initramfs root lookup
         run: |
           sudo apt-get update

@@ -28,8 +28,9 @@ require recipes-kernel/linux/cve-2026-98432.inc
 require recipes-kernel/linux/virtual-loopback.inc
 
 # Each of these fails only on a booted board, so check the resolved config here:
-# with no initramfs, a modular root-path driver (the SD card's supply comes from
-# the RK806 over SPI) hangs at rootwait.
+# the initramfs loads no kernel modules, so a modular root-path driver (the SD
+# card's supply comes from the RK806 over SPI) leaves the root missing and the
+# board restarting.
 do_configure[postfuncs] += "wendyos_check_rockchip_kernel"
 wendyos_check_rockchip_kernel() {
     config="${B}/.config"
