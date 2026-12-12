@@ -557,6 +557,65 @@ class RootFormTests(InitramfsCase):
         self.assertEqual(self.pauses(), 0, self.kmsg)
         self.assertIn(f"<6>rootwait: took {device} for root={device} after 0.00 s", self.kmsg)
 
+    def pi_usb(self, partuuid, gadget=True):
+        """/proc/cmdline of a Pi booted from a USB disk: the built cmdline.txt, then the boot
+        script's words. U-Boot cannot name the disk's kernel device, so the script passes the
+        slot's PARTUUID. The firmware's own words are left out: test_pi_nvme covers them."""
+        shutil.rmtree(self.root / "sys/firmware")
+        self.cmdline("dwc_otg.lpm_enable=0 console=serial0,115200 root=/dev/mmcblk0p2 "
+                     "rootfstype=ext4 rootwait console=serial0,115200 "
+                     + ("modules-load=dwc2 " if gadget else "") + "logo.nologo net.ifnames=0 "
+                     f"root=PARTUUID={partuuid} rootwait rw")
+
+    def assert_pi_usb_took(self, partition, partuuid):
+        # No EFI on a Pi, so no report: the lone candidate is taken after the wait.
+        device = f"{self.dev}/{partition}"
+        self.assertEqual(self.errors, "")
+        self.assertEqual(self.probe(), [f"probe root={device} reboot=true"], self.kmsg)
+        self.assertIn(f"mount -text4 {device} {self.rootfs}", self.calls)
+        self.assertEqual(self.calls[-1], f"switch_root {self.rootfs} /sbin/init")
+        self.assertEqual(self.pauses(), SETTLE, self.kmsg)
+        self.assertIn("<6>rootwait: GRUB gave no report: the firmware variables are not "
+                      "available", self.kmsg)
+        self.assertIn(f"<6>rootwait: took {device} for root=PARTUUID={partuuid} after 5.00 s",
+                      self.kmsg)
+
+    def test_pi_usb_gpt(self):
+        # A Pi 4 on a GPT disk (rpi-wendy-ab.wks), slot B. The /sys path is the laptop's USB
+        # stick: the module reads only what is under /sys/block.
+        ids = wendyos()
+        self.disk("sda", USB_STICK, ids)
+        self.pi_usb(ids[4][1])
+        self.boot()
+        self.assert_pi_usb_took("sda4", ids[4][1])
+
+    def test_pi_usb_mbr(self):
+        # A Pi 3 on an MBR disk (rpi-wendy-ab-mbr.wks): boot, rootfsA and rootfsB are p1 to
+        # p3, the extended partition p4, config and data p5 and p6. MBR has no partition names,
+        # and both the kernel and U-Boot's "part uuid" give <disk signature>-<partition number>.
+        # The kernel gives the extended partition no ID (block/partitions/msdos.c). Slot B is
+        # p3. No USB gadget on the Pi 3.
+        self.disk("sda", USB_STICK, {number: ("", f"1a2b3c4d-{number:02d}")
+                                     for number in range(1, 7)})
+        extended = self.root / "sys" / USB_STICK / "sda4/uevent"
+        extended.write_text(extended.read_text().replace("PARTUUID=1a2b3c4d-04\n", ""))
+        self.pi_usb("1a2b3c4d-03", gadget=False)
+        self.boot()
+        self.assert_pi_usb_took("sda3", "1a2b3c4d-03")
+
+    def test_pi_usb_two_disks(self):
+        # Two USB disks written from one image file share their partition IDs. Without a
+        # report the module cannot tell which one U-Boot loaded the kernel from. The second
+        # disk's /sys path is made up next to the laptop's USB stick.
+        ids = wendyos()
+        self.disk("sda", USB_STICK, ids)
+        self.disk("sdb", USB_STICK[:-len("sda")] + "sdb", ids)
+        self.pi_usb(ids[4][1])
+        self.boot()
+        errors = self.assert_refused("more than one candidate, and the boot disk is unknown",
+                                     root=f"PARTUUID={ids[4][1]}")
+        self.assertEqual(errors[1], "<3>rootwait: candidates (disk/partition): sda/sda4 sdb/sdb4")
+
 
 class ReportTests(InitramfsCase):
     """R1: GRUB reported the partition it was loaded from; its disk is the boot disk."""

@@ -6,6 +6,20 @@
 # meta-raspberrypi would compete. Tegra/UEFI types don't apply.
 IMAGE_FSTYPES:remove = "tegraflash dataimg uefiimg uefiimg.bmap uefiimg.bz2 rpi-sdimg"
 
+# The flashable wic of the A/B layout. Each machine conf names its WKS_FILE.
+# Only the product image gets the wic. On a Pi the wic waits for the kernel,
+# and the kernel waits for the initramfs image, so a wic of the initramfs image
+# would wait for itself.
+IMAGE_FSTYPES:append:pn-wendyos-image = " wic"
+
+# The initramfs is built into the kernel. The boot script loads the kernel from
+# the chosen A/B slot's own /boot, and an update never rewrites the boot script
+# on the boot partition, so the initramfs must travel inside that kernel file.
+# install_bundled_kernel in recipes-core/images/wendyos-image.bb puts the
+# combined kernel into /boot.
+INITRAMFS_IMAGE ?= "wendyos-initramfs"
+INITRAMFS_IMAGE_BUNDLE ?= "1"
+
 LICENSE_FLAGS_ACCEPTED += "synaptics-killswitch"
 
 # All RPi machines run the wendyos-update OTA stack (the wendyos.conf
