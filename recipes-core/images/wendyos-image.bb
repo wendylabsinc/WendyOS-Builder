@@ -509,7 +509,7 @@ python check_kernel_mem () {
 
     if need > limit:
         bb.fatal('check_kernel_mem: %s needs 0x%08x bytes of memory, more than WENDYOS_KERNEL_MEM_MAX (0x%08x) on %s. '
-                 'On a device, U-Boot would move the kernel over the next buffer in its memory. '
+                 'On a device, the kernel could overlap memory that U-Boot gives to something else. '
                  'The limit comes from the memory layout of the U-Boot on devices already flashed, '
                  'and an update does not replace that U-Boot.' % (path, need, limit, d.getVar('MACHINE')))
     bb.note('check_kernel_mem: %s needs 0x%08x bytes of memory, the limit is 0x%08x' % (path, need, limit))

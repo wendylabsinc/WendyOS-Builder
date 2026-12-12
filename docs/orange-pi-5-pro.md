@@ -61,9 +61,12 @@ WendyOS from microSD.
 
 `wendyos-rockchip.scr` is the shared WendyOS A/B script
 (`recipes-bsp/wendyos-boot-ab`) with a Rockchip tail. It loads the kernel and the
-DTB from the selected slot and boots with `panic=10 rootwait=60`, so a trial slot
+DTB from the selected slot and boots with `panic=10 rootwait=60`. A trial slot
 that panics or never finds its root resets into the fall-back instead of
-hanging. The environment is `uboot.env` on the boot partition of the disk that
+hanging: `panic=10` restarts the board after a panic, and the initramfs in the
+kernel restarts it when the root does not appear within 60 seconds. A kernel
+without the initramfs reads `rootwait=60` for that. The environment is
+`uboot.env` on the boot partition of the disk that
 booted, 0x8000 bytes (`WENDYOS_UBOOT_ENV_SIZE`, equal to `/etc/fw_env.config` and
 U-Boot's `CONFIG_ENV_SIZE`). The connector is `ubootenv`, the same as on the
 Raspberry Pi. OTA never rewrites the loaders or the script, so the paths it
