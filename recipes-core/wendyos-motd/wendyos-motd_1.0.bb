@@ -12,18 +12,20 @@ SRC_URI = " \
 S = "${UNPACKDIR}"
 
 do_install() {
-    # Install update-motd.d scripts
-    install -d ${D}${sysconfdir}/update-motd.d
-    install -m 0755 ${UNPACKDIR}/10-wendyos-header ${D}${sysconfdir}/update-motd.d/
-    install -m 0755 ${UNPACKDIR}/20-system-info ${D}${sysconfdir}/update-motd.d/
-    install -m 0755 ${UNPACKDIR}/30-services ${D}${sysconfdir}/update-motd.d/
+    # The banner scripts live under /usr, not in /etc. On boards with /data,
+    # systemd-confext mounts /etc with noexec, so a script there cannot be
+    # run and the "-x" test below is false for it.
+    install -d ${D}${nonarch_libdir}/wendyos/motd.d
+    install -m 0755 ${UNPACKDIR}/10-wendyos-header ${D}${nonarch_libdir}/wendyos/motd.d/
+    install -m 0755 ${UNPACKDIR}/20-system-info ${D}${nonarch_libdir}/wendyos/motd.d/
+    install -m 0755 ${UNPACKDIR}/30-services ${D}${nonarch_libdir}/wendyos/motd.d/
 
     # Create wrapper script to generate MOTD
     install -d ${D}${bindir}
     cat > ${D}${bindir}/update-motd << 'EOF'
 #!/bin/sh
-# Generate dynamic MOTD from scripts in /etc/update-motd.d/
-for script in /etc/update-motd.d/*; do
+# Generate dynamic MOTD from scripts in ${nonarch_libdir}/wendyos/motd.d/
+for script in ${nonarch_libdir}/wendyos/motd.d/*; do
     [ -x "$script" ] && "$script"
 done
 EOF
@@ -41,7 +43,7 @@ EOF
 }
 
 FILES:${PN} = " \
-    ${sysconfdir}/update-motd.d/ \
+    ${nonarch_libdir}/wendyos/motd.d/ \
     ${sysconfdir}/profile.d/motd.sh \
     ${bindir}/update-motd \
     "

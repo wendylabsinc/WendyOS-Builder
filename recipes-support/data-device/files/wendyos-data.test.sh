@@ -67,6 +67,8 @@
 #       sealed in its place and carried.
 #   (s) unlocking a finished volume removes a sealed copy left on /config.
 #   (t) an identity larger than a credential holds: refused before the wipe.
+#   (t2) many small files below etc-overlay/etc, which fit in a credential only
+#       without tar's extra header for every member: carried, not refused.
 #   (v) an attempt died during its wipe (marker and wipe stamp still there)
 #       and /data holds the sealed uuid: the sealed copy is carried.
 #   (v2) an attempt died before its wipe (marker only): /data is intact and
@@ -74,6 +76,14 @@
 #   (w) a sealed copy with no uuid: /data, which has one, is sealed instead.
 #   (x) a sealed copy holding a path outside the identity, or a symlink: the
 #       conversion stops before the wipe and keeps it.
+#   (y) the changes made to /etc on the device (etc-overlay/etc: a file, a
+#       symbolic link, a deleted-file record and a folder with
+#       trusted.overlay.opaque) reach the new volume, from /data and from a
+#       sealed copy an interrupted attempt left on /config.
+#   (z) a sealed copy holding, below etc-overlay/etc, a character device other
+#       than 0,0, a block device, a FIFO or a hard link, or holding a 0,0
+#       character device or a symbolic link outside it: the conversion stops
+#       before the wipe and keeps it.
 #
 # Not covered: the real LUKS container, the TPM enrolment and the TPM seal
 # (they need a TPM; the conversion cases stop at luksFormat or stand a plain
@@ -97,7 +107,7 @@ if [ "${1:-}" != "--inside" ]; then
     exec docker run --rm --privileged \
         -v "${SCRIPT_DIR}/wendyos-data.test.sh:/test/wendyos-data.test.sh:ro" \
         -v "${under_test}:/test/wendyos-data.sh:ro" \
-        alpine:3 sh -c 'apk add -q bash coreutils e2fsprogs e2fsprogs-extra parted tar util-linux \
+        alpine:3 sh -c 'apk add -q attr bash coreutils e2fsprogs e2fsprogs-extra parted tar util-linux \
             && exec bash /test/wendyos-data.test.sh --inside'
 fi
 
@@ -1014,6 +1024,37 @@ else
     show_out
 fi
 
+# --- (t2) many small files below etc-overlay/etc -----------------------------
+# 680 files of a few bytes each. Measured with GNU tar 1.35, packed as
+# preserve_identity packs them: 706560 bytes with its --pax-option, 1402880
+# without it, when tar adds a 1 KiB header for every member. Both are about
+# 340 KiB away from CRED_MAX (1048576).
+used_board
+mount -t ext4 "${DATA}" "${MNT}" || die "cannot mount /data"
+mkdir -p "${MNT}/etc-overlay/etc/many"
+for n in $(seq 1 680); do
+    echo "file ${n}" > "${MNT}/etc-overlay/etc/many/f${n}"
+done
+umount "${MNT}" || die "cannot unmount /data"
+arm_encryption
+rm -f "${WORK}/seen-uuid"
+boot "${CRYPT_OPEN}"
+why=""
+why=$(reached_enrolment)
+case "${OUT}" in
+    *"more than the 1048576 a TPM-sealed credential holds"*) why="${why:+$why, }refused for its size" ;;
+esac
+carried=$(unseal_fake /config/backup/identity.cred 2>/dev/null | tar -tf - 2>/dev/null | grep -c '^etc-overlay/etc/many/f')
+[ "${carried}" = 680 ] || why="${why:+$why, }the copy on /config holds ${carried:-no} of the 680 files"
+[ "$(cat "${WORK}/seen-uuid" 2>/dev/null)" = "0b9e8a52-old-installation" ] \
+    || why="${why:+$why, }the new volume did not hold the identity"
+if [ -z "${why}" ]; then
+    ok "many small files below etc-overlay/etc: carried, not refused for size"
+else
+    bad "many small files below etc-overlay/etc: ${why}"
+    show_out
+fi
+
 # --- (v) an attempt died partway, and /data holds the sealed uuid ------------
 used_board
 mount -t ext4 "${DATA}" "${MNT}" || die "cannot mount /data"
@@ -1108,6 +1149,102 @@ mkdir -p "${WORK}/tree/etc/wendy-agent"
 ln -s / "${WORK}/tree/etc/wendy-agent/root"
 LEFTOVER_EXTRA=etc/wendy-agent/root leftover tpm2
 refused_leftover "sealed copy with a symlink"
+
+# --- (y) the changes made to /etc on the device reach the new volume ---------
+# From /data, and from a sealed copy an interrupted attempt left (/data is then
+# new). The conversion finishes, so /data is the new volume afterwards. The
+# copy is built on a tmpfs: the container's own filesystem is an overlay, and
+# an overlay refuses a 0,0 character device and trusted.overlay.* attributes.
+for from in /data "a sealed copy"; do
+    used_board
+    if [ "${from}" = /data ]; then
+        mount -t ext4 "${DATA}" "${MNT}" || die "cannot mount /data"
+        tree="${MNT}"
+    else
+        flash gpt empty
+        tree="${WORK}/tree"
+        mkdir -p "${tree}"
+        mount -t tmpfs tmpfs "${tree}" || die "cannot mount a tmpfs for the copy"
+        mkdir -p "${tree}/etc/wendyos"
+        echo "0b9e8a52-old-installation" > "${tree}/etc/wendyos/device-uuid"
+    fi
+    mkdir -p "${tree}/etc-overlay/etc/opaque"
+    echo "changed on the device" > "${tree}/etc-overlay/etc/shadow"
+    ln -s /usr/share/zoneinfo/UTC "${tree}/etc-overlay/etc/localtime"
+    mknod "${tree}/etc-overlay/etc/deleted" c 0 0 || die "cannot make a 0,0 character device"
+    setfattr -n trusted.overlay.opaque -v y "${tree}/etc-overlay/etc/opaque" \
+        || die "cannot set trusted.overlay.opaque"
+    if [ "${from}" = /data ]; then
+        umount "${MNT}" || die "cannot unmount /data"
+        arm_encryption
+    else
+        arm_encryption
+        mkdir -p /config/backup
+        tar -C "${tree}" --xattrs -cf "${WORK}/leftover.tar" etc/wendyos/device-uuid etc-overlay/etc \
+            || die "cannot make the leftover archive"
+        seal_fake tpm2 "${WORK}/leftover.tar" > /config/backup/identity.cred
+        umount "${tree}" || die "cannot unmount the tmpfs for the copy"
+        rm -rf "${tree}"
+    fi
+    boot "${CRYPT_DONE}"
+    why=""
+    [ "${RC}" -eq 0 ] || why="exit ${RC}"
+    grep -qx 'result=encrypted' /config/data.status 2>/dev/null \
+        || why="${why:+$why, }data.status does not say encrypted"
+    if mount -t ext4 -o ro "${DATA}" "${MNT}" 2>/dev/null; then
+        etc="${MNT}/etc-overlay/etc"
+        [ "$(cat "${etc}/shadow" 2>/dev/null)" = "changed on the device" ] \
+            || why="${why:+$why, }the file did not arrive"
+        [ "$(readlink "${etc}/localtime")" = /usr/share/zoneinfo/UTC ] \
+            || why="${why:+$why, }the symbolic link did not arrive"
+        [ "$(stat -c '%F %t,%T' "${etc}/deleted" 2>/dev/null)" = "character special file 0,0" ] \
+            || why="${why:+$why, }the deleted-file record did not arrive"
+        [ "$(getfattr --only-values -n trusted.overlay.opaque "${etc}/opaque" 2>/dev/null)" = y ] \
+            || why="${why:+$why, }the folder lost trusted.overlay.opaque"
+        umount "${MNT}"
+    else
+        why="${why:+$why, }/data does not mount"
+    fi
+    why=$(plain_on_config "${why}")
+    if [ -z "${why}" ]; then
+        ok "/etc changes in ${from}: they reach the new volume, the attribute included"
+    else
+        bad "/etc changes in ${from}: ${why}"
+        show_out
+    fi
+done
+
+# --- (z) a sealed copy with a member the /etc overlay does not make ----------
+# Built on a tmpfs, as in (y). Each path is named once: tar stores a path named
+# twice again as a hard link, which is refused on its own.
+for kind in "character device 1,3" "block device" FIFO "hard link" \
+    "0,0 character device outside etc-overlay/etc" "symbolic link outside etc-overlay/etc"; do
+    used_board
+    flash gpt empty
+    arm_encryption
+    tree="${WORK}/tree"
+    mkdir -p "${tree}"
+    mount -t tmpfs tmpfs "${tree}" || die "cannot mount a tmpfs for the copy"
+    mkdir -p "${tree}/etc/wendyos" "${tree}/etc/wendy-agent" "${tree}/etc-overlay/etc"
+    echo "0b9e8a52-old-installation" > "${tree}/etc/wendyos/device-uuid"
+    case "${kind}" in
+        "character device 1,3") mknod "${tree}/etc-overlay/etc/null" c 1 3 ;;
+        "block device") mknod "${tree}/etc-overlay/etc/loop0" b 7 0 ;;
+        FIFO) mkfifo "${tree}/etc-overlay/etc/initctl" ;;
+        "hard link") echo x > "${tree}/etc-overlay/etc/a" && ln "${tree}/etc-overlay/etc/a" "${tree}/etc-overlay/etc/b" ;;
+        "0,0 character device"*) mknod "${tree}/etc/wendy-agent/deleted" c 0 0 ;;
+        *) ln -s /usr/share/zoneinfo/UTC "${tree}/etc/wendy-agent/localtime" ;;
+    esac || die "cannot make the ${kind}"
+    mkdir -p /config/backup
+    tar -C "${tree}" --xattrs -cf "${WORK}/leftover.tar" etc/wendyos/device-uuid etc/wendy-agent etc-overlay/etc \
+        || die "cannot make the leftover archive"
+    seal_fake tpm2 "${WORK}/leftover.tar" > /config/backup/identity.cred
+    umount "${tree}" || die "cannot unmount the tmpfs for the copy"
+    rm -rf "${tree}" "${WORK}/seen-uuid"
+    boot "${CRYPT_OPEN}"
+    why=""
+    refused_leftover "sealed copy with a ${kind}"
+done
 
 echo
 echo "passed: ${pass}, failed: ${fail}"
