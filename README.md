@@ -47,6 +47,7 @@ make flash-to-external  # Raspberry Pi / x86; Jetson: see Install on a Jetson
     - [Writing a local build](#writing-a-local-build)
     - [Low-level alternative: Flashing with initrd-flash (USB Recovery Mode)](#low-level-alternative-flashing-with-initrd-flash-usb-recovery-mode)
   - [Available Images](#available-images)
+    - [Checking a downloaded image's signatures](#checking-a-downloaded-images-signatures)
 - [USB Gadget Networking](#usb-gadget-networking)
 - [Mender OTA Updates](#mender-ota-updates)
   - [Partition Layout](#partition-layout)
@@ -650,6 +651,90 @@ The build produces multiple image formats:
 - `dataimg` - Data partition image
 - `wic` / `wic.bmap` - Disk image and block map for Raspberry Pi and generic x86_64 targets
 - `ext4` - Raw rootfs (for debugging)
+
+#### Checking a downloaded image's signatures
+
+Nightly builds (from `main`) and release builds (`X.Y.Z` tags) sign every
+file they publish to the image bucket: install images, bmaps, flash packages,
+`.wendy` update bundles, SBOM archives and kernel devkits. PR builds and
+driver add-ons are not signed. Next to each `<file>` are two detached CMS
+signatures over the file's SHA-384:
+
+- `<file>.mldsa.p7s`: ML-DSA-65 (post-quantum).
+- `<file>.ecdsa.p7s`: ECDSA P-384.
+
+Nothing checks these signatures automatically yet; the commands below are a
+manual check.
+
+```bash
+BASE=https://storage.googleapis.com/wendyos-images-public
+F=images/<device>/<version>/<file>    # the path from the device manifest
+f=$(basename "$F")
+curl -fLO "$BASE/$F" -fLO "$BASE/$F.ecdsa.p7s" -fLO "$BASE/$F.mldsa.p7s"
+```
+
+Each signature carries its signing certificate and the CA certificates above
+it. The signing certificate's "CA Issuers" URL names its CA certificate, served
+at `https://crl.pki.wendy.dev/<ca-id>/ca.der`:
+
+```bash
+openssl pkcs7 -inform DER -in "$f.ecdsa.p7s" -print_certs -text -noout | grep -E 'Subject:|CA Issuers'
+curl -fsSO https://crl.pki.wendy.dev/<ca-id>/ca.der
+openssl x509 -inform DER -in ca.der -out ecdsa-ca.pem
+```
+
+Take that URL only if it is on `crl.pki.wendy.dev`, the production CA host,
+fetched over HTTPS. Do the same for the `.mldsa.p7s` file to get
+`mldsa-ca.pem`. The certificates in a signature are supplied with it, so the
+chain is checked only against the CA certificate you download.
+
+ECDSA signature (OpenSSL 3 or later; use `-purpose any` if yours does not
+know `codesign`):
+
+```bash
+openssl cms -verify -binary -inform DER -in "$f.ecdsa.p7s" -content "$f" \
+  -CAfile ecdsa-ca.pem -partial_chain -purpose codesign -no_check_time \
+  -signer ecdsa-signer.pem -out /dev/null
+```
+
+ML-DSA signature: the ML-DSA key signs the file's SHA-384 digest, not the file,
+so check it against the digest. This needs OpenSSL 4.0 or later. OpenSSL 3.5
+and 3.6 cannot check ML-DSA CMS signatures without signed attributes, and
+LibreSSL (the macOS default) has no ML-DSA.
+
+```bash
+openssl dgst -sha384 -binary "$f" > "$f.sha384"
+openssl cms -verify -binary -inform DER -in "$f.mldsa.p7s" -content "$f.sha384" \
+  -CAfile mldsa-ca.pem -partial_chain -purpose codesign -no_check_time \
+  -signer mldsa-signer.pem -out /dev/null
+```
+
+Each prints `CMS Verification successful`.
+
+Then check who signed. Every Wendy repository's signatures chain to the same
+CAs, so a valid chain alone does not show that this repository's build made
+the signature. Print the signing certificate's URI name:
+
+```bash
+openssl x509 -in mldsa-signer.pem -noout -ext subjectAltName
+openssl x509 -in ecdsa-signer.pem -noout -ext subjectAltName
+```
+
+Accept the file only if each shows exactly one name, the line
+`URI:spiffe://wendy.sh/tenant/00000000-0000-0000-0000-000000000000/signer/<name>`
+with this `<name>`, and reject anything else:
+
+| Build | ML-DSA signature | ECDSA signature |
+|---|---|---|
+| release (`X.Y.Z`) | `wendyos-builder-release` | `wendyos-builder-release-ec` |
+| nightly | `wendyos-builder-nightly` | `wendyos-builder-nightly-ec` |
+
+Signing certificates are valid for at most 30 days. Each signature embeds a
+timestamp of when it was made, but `openssl cms` does not check it.
+`-no_check_time` turns off the validity-date check for every certificate in
+the chain, so an expired signing certificate is still accepted. What still
+protects you is the chain to the CA certificate you downloaded and the signer
+name check above. These commands check neither expiry nor revocation.
 
 ## USB Gadget Networking
 
