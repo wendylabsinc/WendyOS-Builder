@@ -958,6 +958,14 @@ jobs:
           # entries must never read-modify-write shared manifests (412 races,
           # lost updates).
           cd "$GITHUB_WORKSPACE/wendyos/tools/publisher"
+          # The module proxy sometimes resets a download mid-stream, and go
+          # does not retry it.
+          for attempt in 1 2 3; do
+            if go mod download; then break; fi
+            echo "::warning::go mod download failed (attempt $attempt of 3)"
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 15))
+          done
           go build -o "$RUNNER_TEMP/publisher" .
 
           declare -A bmapped=()
