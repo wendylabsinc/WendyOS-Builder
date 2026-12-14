@@ -36,6 +36,7 @@ SRC_URI:append:qcom-wendyos = " file://0009-net-qrtr-announce-local-services-aga
 require recipes-kernel/linux/mesh-local.inc
 require recipes-kernel/linux/mesh-internet.inc
 require recipes-kernel/linux/cve-2026-98432.inc
+require recipes-kernel/linux/bluetooth-serdev.inc
 
 # Remote SensorLink camera and microphone endpoints need local loopback drivers.
 SRC_URI:append:qcom-wendyos = " file://sensor-loopback.cfg"

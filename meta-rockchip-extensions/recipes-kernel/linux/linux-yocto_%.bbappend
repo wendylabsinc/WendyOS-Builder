@@ -23,6 +23,7 @@ SRC_URI:append:orangepi-5-pro-wendyos = " \
 require recipes-kernel/linux/mesh-local.inc
 require recipes-kernel/linux/mesh-internet.inc
 require recipes-kernel/linux/cve-2026-98432.inc
+require recipes-kernel/linux/bluetooth-serdev.inc
 
 # Remote SensorLink camera and microphone endpoints need local loopback drivers.
 require recipes-kernel/linux/virtual-loopback.inc

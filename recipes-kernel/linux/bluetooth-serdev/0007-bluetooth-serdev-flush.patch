@@ -21,16 +21,17 @@ Fixes: 82f5169bf3d3 ("Bluetooth: hci_uart: add serdev driver support library")
 Cc: stable@vger.kernel.org # needs adjustments for <= 7.4
 Upstream-Status: Backport [https://github.com/torvalds/linux/commit/ee43bade37c4578b52a76cf0cdb199d3c0019506]
 
-[6.18: adapt the flush hunk to the original PROTO_READY check. The
-result includes the serdev flush guard from 45e28b01e4d0 without its
-unrelated QCA port changes.]
-
 Signed-off-by: Zhao Li <enderaoelyther@gmail.com>
 Signed-off-by: Luiz Augusto von Dentz <luiz.von.dentz@intel.com>
 ---
+ drivers/bluetooth/hci_serdev.c | 19 ++++++++++++++-----
+ 1 file changed, 14 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/bluetooth/hci_serdev.c b/drivers/bluetooth/hci_serdev.c
+index d2c48df3419966..194f11251cc5e5 100644
 --- a/drivers/bluetooth/hci_serdev.c
 +++ b/drivers/bluetooth/hci_serdev.c
-@@ -97,15 +97,26 @@
+@@ -97,17 +97,26 @@ static int hci_uart_flush(struct hci_dev *hdev)
  
  	BT_DBG("hdev %p serdev %p", hdev, hu->serdev);
  
@@ -42,16 +43,18 @@ Signed-off-by: Luiz Augusto von Dentz <luiz.von.dentz@intel.com>
  		kfree_skb(hu->tx_skb); hu->tx_skb = NULL;
  	}
  
--	/* Flush any pending characters in the driver and discipline. */
--	serdev_device_write_flush(hu->serdev);
+-	if (!test_bit(HCI_UART_PROTO_READY, &hu->flags))
+-		return 0;
 +	if (test_bit(HCI_UART_PROTO_READY, &hu->flags)) {
 +		/* Flush any pending characters in the driver and discipline. */
 +		serdev_device_write_flush(hu->serdev);
  
--	if (test_bit(HCI_UART_PROTO_READY, &hu->flags))
- 		hu->proto->flush(hu);
+-	/* Flush any pending characters in the driver and discipline. */
+-	serdev_device_write_flush(hu->serdev);
++		hu->proto->flush(hu);
 +	}
-+
+ 
+-	hu->proto->flush(hu);
 +	/* Resume TX and replay a wakeup recorded while it was stopped. */
 +	enable_work(&hu->write_work);
 +	clear_bit(HCI_UART_SENDING, &hu->tx_state);

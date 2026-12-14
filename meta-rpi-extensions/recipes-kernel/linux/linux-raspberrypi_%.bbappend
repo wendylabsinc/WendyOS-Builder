@@ -34,10 +34,5 @@ require recipes-kernel/linux/bluetooth-le-pending.inc
 
 # Keep legacy active scans from re-enabling expired adverts or retaining stale RPA state.
 SRC_URI += "file://0004-bluetooth-legacy-active-scan-retain-expiry.patch"
-
-# Keep the serial Bluetooth transport alive until HCI and UART work drain.
-# Apply the unregister fix and its follow-ups together.
-SRC_URI += "file://0006-bluetooth-serdev-unregister.patch"
-SRC_URI += "file://0007-bluetooth-serdev-flush.patch"
-SRC_URI += "file://0008-bluetooth-serdev-close.patch"
-SRC_URI += "file://0009-bluetooth-serdev-drain.patch"
+require recipes-kernel/linux/bluetooth-hci-pending.inc
+require recipes-kernel/linux/bluetooth-serdev.inc

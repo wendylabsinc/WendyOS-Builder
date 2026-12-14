@@ -62,3 +62,4 @@ KERNEL_LOCALVERSION:append = "-wendy-mesh2"
 
 # Retire the actual failed pending LE connection, including a second queued dial.
 require recipes-kernel/linux/bluetooth-le-pending.inc
+require recipes-kernel/linux/bluetooth-hci-pending.inc
