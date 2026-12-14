@@ -34,3 +34,5 @@ require recipes-kernel/linux/bluetooth-le-pending.inc
 
 # Keep legacy active scans from re-enabling expired adverts or retaining stale RPA state.
 SRC_URI += "file://0004-bluetooth-legacy-active-scan-retain-expiry.patch"
+require recipes-kernel/linux/bluetooth-hci-pending.inc
+require recipes-kernel/linux/bluetooth-serdev.inc
