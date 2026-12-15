@@ -2,7 +2,7 @@
 DESCRIPTION = "WendyOS Image"
 LICENSE = "MIT"
 
-inherit core-image mesh-kernel-check
+inherit core-image mesh-kernel-check kernel-artifact-names
 inherit mesh-local-policy-check
 
 DISTRO_FEATURES:append = " systemd"
@@ -33,11 +33,14 @@ WENDYOS_DEBUG_FEATURES ?= " \
 IMAGE_FEATURES += "${@oe.utils.ifelse(d.getVar('WENDYOS_DEBUG') == '1', d.getVar('WENDYOS_DEBUG_FEATURES'), '')}"
 
 # Local interactive login is an attack surface on a product device, so every
-# getty is disabled by default and each console type is separately opt-in. No
-# login implies opening root: credentials are a separate concern — root stays
-# locked (root:*: on every image via zap_empty_root_password); log in as the
-# wendy user; sudo asks for that user's password. bootstrap.sh --debug and the CI PR
-# profile turn both logins on; nightly and release builds keep both off.
+# getty is disabled by default and each console type is separately opt-in. A
+# login prompt does not open root: root stays locked (root:*: on every image via
+# zap_empty_root_password), and wendy has no password until one is set on the
+# device. A local debug build is the exception: wendy has the password "wendy"
+# there (wendyos-user). Only WENDYOS_CONSOLE_AUTOLOGIN = "1" opens a root shell
+# on these consoles (enable_console_autologin below). bootstrap.sh --debug and
+# the CI PR profile turn both logins on; nightly and release builds keep both
+# off.
 #
 #   getty@ + autovt@ (+ logind auto-VTs)       -> monitor/keyboard VT login
 #                                                 WENDYOS_ENABLE_VT_LOGIN (default 0)
@@ -114,6 +117,29 @@ ROOTFS_POSTPROCESS_COMMAND += "${@oe.utils.ifelse(d.getVar('WENDYOS_ENABLE_VT_LO
 ROOTFS_POSTPROCESS_COMMAND += "${@oe.utils.ifelse(d.getVar('WENDYOS_ENABLE_UART_LOGIN') == '1', '', 'disable_uart_login')}"
 ROOTFS_POSTPROCESS_COMMAND += "${@oe.utils.ifelse(d.getVar('WENDYOS_CONSOLE_GETTY_KNOB') == '1', '', 'disable_console_getty')}"
 
+# CI pull-request builds only: every getty imports agetty.*, so the consoles
+# open a root shell with no login. It is the way in when the agent or network is
+# down.
+enable_console_autologin() {
+    install -d ${IMAGE_ROOTFS}${nonarch_libdir}/credstore
+    printf 'root' > ${IMAGE_ROOTFS}${nonarch_libdir}/credstore/agetty.autologin
+    chmod 0600 ${IMAGE_ROOTFS}${nonarch_libdir}/credstore/agetty.autologin
+}
+
+# WENDYOS_DEBUG alone is not enough: CI also sets it on every nightly build.
+# Local debug builds are refused too: they get the password "wendy" instead.
+python () {
+    if d.getVar('WENDYOS_CONSOLE_AUTOLOGIN') != '1':
+        return
+    kind = d.getVar('WENDYOS_BUILD_KIND')
+    if d.getVar('WENDYOS_DEBUG') != '1' or kind != 'pr':
+        bb.fatal('WENDYOS_CONSOLE_AUTOLOGIN = "1" is for CI pull-request builds only: it needs WENDYOS_DEBUG = "1" and WENDYOS_BUILD_KIND "pr" (got %r)' % kind)
+    if d.getVar('WENDYOS_ENABLE_UART_LOGIN') != '1' and d.getVar('WENDYOS_ENABLE_VT_LOGIN') != '1':
+        bb.fatal('WENDYOS_CONSOLE_AUTOLOGIN = "1" needs WENDYOS_ENABLE_UART_LOGIN or WENDYOS_ENABLE_VT_LOGIN = "1"')
+}
+
+ROOTFS_POSTPROCESS_COMMAND += "${@oe.utils.ifelse(d.getVar('WENDYOS_CONSOLE_AUTOLOGIN') == '1', 'enable_console_autologin', '')}"
+
 # Stamp build provenance onto the console boot screen (base-files' /etc/issue,
 # shown under the WendyOS logo before the login prompt). The build tag/ID is
 # shown on every build; the builder commit is added only on PR builds, keyed on
@@ -130,6 +156,120 @@ stamp_boot_screen() {
     esac
 }
 ROOTFS_POSTPROCESS_COMMAND += "stamp_boot_screen"
+
+# Ship the two markers that tell systemd the image needs no first-boot update.
+# Without them, the first boot of a newly written slot runs ldconfig.service and
+# systemd-update-done, among others. Those write /etc/ld.so.cache and
+# /etc/.updated, and with the /etc overlay those writes are kept on /data, where
+# they hide the caches of every later image. systemd-update-done always writes
+# both markers, so both must ship.
+#
+# systemd skips the update when a marker is not older than /usr. oe-core's
+# reproducible_final_image_task runs after this step, in do_image, and gives
+# every file in the root filesystem the same whole-second date, so both
+# markers get exactly the date of /usr.
+ship_update_markers() {
+    touch ${IMAGE_ROOTFS}${sysconfdir}/.updated
+    touch ${IMAGE_ROOTFS}${localstatedir}/.updated
+}
+
+ROOTFS_POSTPROCESS_COMMAND += "ship_update_markers"
+
+# Write every user, group and membership of the image to users.conf, in
+# sysusers.d format. The /etc overlay's 10-data.conf runs systemd-sysusers with
+# this file at boot, so the path must match. Keep it out of the sysusers.d
+# folders: there its lines would conflict with the packages' own lines for the
+# same names. One line systemd-sysusers rejects makes it reject the whole file,
+# so check every value here.
+python write_image_users () {
+    import glob
+    import os
+    import re
+
+    rootfs = d.getVar('IMAGE_ROOTFS')
+    dropin = rootfs + d.getVar('systemd_system_unitdir') + '/systemd-confext.service.d/10-data.conf'
+    if not os.path.exists(dropin):
+        bb.note('write_image_users: no %s, so no /etc overlay and no users.conf' % dropin)
+        return
+
+    def fail(path, n, line, why):
+        bb.fatal('write_image_users: line %d of %s: %s: %r' % (n, path, why, line))
+
+    def read_table(path, nfields):
+        rows = []
+        with open(path) as f:
+            for n, line in enumerate(f, 1):
+                line = line.rstrip('\n')
+                if not line:
+                    continue
+                fields = line.split(':')
+                if len(fields) != nfields:
+                    fail(path, n, line, 'wrong number of fields')
+                if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]{0,30}', fields[0]):
+                    fail(path, n, line, 'systemd-sysusers does not accept this name')
+                if not fields[2].isdigit() or (nfields == 7 and not fields[3].isdigit()):
+                    fail(path, n, line, 'the user or group number is not a number')
+                rows.append((n, line, fields))
+        return rows
+
+    # systemd-sysusers expands % specifiers in every field.
+    def quote_gecos(path, n, line, s):
+        if not s:
+            return '-'
+        if re.search(r'[\x00-\x1f\x7f]', s):
+            fail(path, n, line, 'control character in the comment field')
+        return '"%s"' % s.replace('\\', '\\\\').replace('"', '\\"').replace('%', '%%')
+
+    def check_path(path, n, line, s):
+        if not s:
+            return '-'
+        if not re.fullmatch(r'/[^\s"\'\\\x00-\x1f\x7f]*', s) or '..' in s.split('/'):
+            fail(path, n, line, 'systemd-sysusers does not accept the home folder or shell %r' % s)
+        return s.replace('%', '%%')
+
+    # Keep the packages' choice to lock an account.
+    locked = set()
+    for conf in sorted(glob.glob(rootfs + d.getVar('nonarch_libdir') + '/sysusers.d/*.conf')):
+        with open(conf) as f:
+            for line in f:
+                words = line.split()
+                if len(words) >= 2 and words[0] == 'u!':
+                    locked.add(words[1])
+
+    group_path = rootfs + '/etc/group'
+    passwd_path = rootfs + '/etc/passwd'
+    groups = read_table(group_path, 4)
+    users = read_table(passwd_path, 7)
+    user_names = set(fields[0] for n, line, fields in users)
+
+    out = []
+    for n, line, fields in groups:
+        out.append('g %s %s' % (fields[0], fields[2]))
+    for n, line, fields in users:
+        name, _, uid, gid, gecos, home, shell = fields
+        out.append('%s %s %s:%s %s %s %s' % (
+            'u!' if name in locked else 'u', name, uid, gid,
+            quote_gecos(passwd_path, n, line, gecos),
+            check_path(passwd_path, n, line, home),
+            check_path(passwd_path, n, line, shell)))
+    for n, line, fields in groups:
+        for member in filter(None, fields[3].split(',')):
+            # systemd-sysusers would create a missing member with a number of
+            # its own choice. The image has no such user, so neither should
+            # the device.
+            if member not in user_names:
+                bb.warn('write_image_users: group %s lists %s, which is not a user in %s; leaving it out' % (fields[0], member, passwd_path))
+                continue
+            out.append('m %s %s' % (member, fields[0]))
+
+    dest = rootfs + d.getVar('nonarch_libdir') + '/wendyos/users.conf'
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    with open(dest, 'w') as f:
+        f.write('\n'.join(out) + '\n')
+    os.chmod(dest, 0o644)
+}
+
+ROOTFS_POSTPROCESS_COMMAND += "write_image_users"
 
 # wendyos-data.service orders itself around two systemd instance units whose
 # names it spells out in full, systemd-fsck@dev-wendyos-data.service and
@@ -293,14 +433,103 @@ check_data_ordering() {
 
 ROOTFS_POSTPROCESS_COMMAND += "check_data_ordering"
 
+# When the initramfs is built into the kernel, oe-core installs no kernel file
+# in /boot. The kernel package still makes the link /boot/<kernel type>, so the
+# link points to a file that does not exist. Our boot loaders load
+# /boot/<kernel type> from the booted slot, so this step copies the combined
+# kernel to the name the link points to. It runs in the image because the
+# combined kernel only exists after the kernel recipe's install step: it
+# appears in the deploy folder. It applies to every board that builds the
+# initramfs into the kernel. The condition sits in the two lines below it, so
+# the image step and its task order stay the same on all other boards.
+install_bundled_kernel() {
+    link="${IMAGE_ROOTFS}/boot/${KERNEL_IMAGETYPE}"
+    kernel="${DEPLOY_DIR_IMAGE}/${KERNEL_IMAGETYPE}-${INITRAMFS_LINK_NAME}${KERNEL_IMAGE_BIN_EXT}"
+
+    if [ ! -L "$link" ]; then
+        bbfatal "install_bundled_kernel: $link is missing or is not a symbolic link." \
+                "The kernel package should have made it a link to the versioned kernel file."
+    fi
+    if [ -e "$link" ]; then
+        bbfatal "install_bundled_kernel: $link points to something that already exists, so a kernel was installed already." \
+                "This step expects a link to a missing file, which is what oe-core leaves when the initramfs is built into the kernel."
+    fi
+    if [ ! -f "$kernel" ]; then
+        bbfatal "install_bundled_kernel: the combined kernel $kernel does not exist." \
+                "The kernel recipe's deploy step should have written it."
+    fi
+    target=$(readlink "$link")
+    case "$target" in
+        */*)
+            bbfatal "install_bundled_kernel: $link points to '$target'." \
+                    "It should point to a plain file name inside /boot."
+            ;;
+    esac
+    install -m 0644 "$kernel" "${IMAGE_ROOTFS}/boot/$target"
+}
+
+ROOTFS_POSTPROCESS_COMMAND += "${@oe.utils.ifelse(d.getVar('INITRAMFS_IMAGE') and d.getVar('INITRAMFS_IMAGE_BUNDLE') == '1', 'install_bundled_kernel', '')}"
+do_rootfs[depends] += "${@oe.utils.ifelse(d.getVar('INITRAMFS_IMAGE') and d.getVar('INITRAMFS_IMAGE_BUNDLE') == '1', 'virtual/kernel:do_deploy', '')}"
+
+# The boot loader places the kernel at a 2 MiB boundary. From there the kernel
+# needs image_size bytes, a field in the arm64 Image header. This includes
+# memory past the end of the file that the kernel uses as soon as it starts, so
+# the file size is too small to compare with the limit. The check reads the
+# kernel the boot loader loads from the slot: /boot/<kernel type> in the image.
+python check_kernel_mem () {
+    import os
+
+    rootfs = d.getVar('IMAGE_ROOTFS')
+    path = rootfs + '/boot/' + d.getVar('KERNEL_IMAGETYPE')
+    limit_text = d.getVar('WENDYOS_KERNEL_MEM_MAX')
+    try:
+        limit = int(limit_text, 0)
+    except ValueError:
+        bb.fatal('check_kernel_mem: WENDYOS_KERNEL_MEM_MAX is %r, which is not a number of bytes.' % limit_text)
+
+    if os.path.islink(path):
+        target = os.readlink(path)
+        if os.path.isabs(target):
+            path = rootfs + target
+        else:
+            path = os.path.join(os.path.dirname(path), target)
+    if not os.path.isfile(path):
+        bb.fatal('check_kernel_mem: the kernel %s is missing. '
+                 'The boot loader loads the kernel from /boot/%s in the slot.' % (path, d.getVar('KERNEL_IMAGETYPE')))
+
+    with open(path, 'rb') as f:
+        header = f.read(64)
+    if len(header) < 64 or header[56:60] != b'ARM\x64':
+        bb.fatal('check_kernel_mem: %s has no arm64 Image header. '
+                 'WENDYOS_KERNEL_MEM_MAX only applies to an arm64 Image.' % path)
+    need = int.from_bytes(header[16:24], 'little')
+    if need == 0:
+        bb.fatal('check_kernel_mem: the arm64 Image header of %s gives no image size. '
+                 'WENDYOS_KERNEL_MEM_MAX only applies to an arm64 Image that states its size.' % path)
+
+    if need > limit:
+        bb.fatal('check_kernel_mem: %s needs 0x%08x bytes of memory, more than WENDYOS_KERNEL_MEM_MAX (0x%08x) on %s. '
+                 'On a device, the kernel could overlap memory that U-Boot gives to something else. '
+                 'The limit comes from the memory layout of the U-Boot on devices already flashed, '
+                 'and an update does not replace that U-Boot.' % (path, need, limit, d.getVar('MACHINE')))
+    bb.note('check_kernel_mem: %s needs 0x%08x bytes of memory, the limit is 0x%08x' % (path, need, limit))
+}
+
+ROOTFS_POSTPROCESS_COMMAND += "${@oe.utils.ifelse(d.getVar('WENDYOS_KERNEL_MEM_MAX'), 'check_kernel_mem', '')}"
+
 # Optional runtime package management (rpm/dnf in the rootfs).
 # Disabled by default — image is updated atomically via the A/B OTA.
 # Set WENDYOS_ENABLE_PACKAGE_MANAGEMENT = "1" in local.conf or distro to enable.
 IMAGE_FEATURES += "${@bb.utils.contains('WENDYOS_ENABLE_PACKAGE_MANAGEMENT', '1', 'package-management', '', d)}"
 
-# OpenSSH server (sshd). Controlled by WENDYOS_SSHD (default: "0").
-# Set WENDYOS_SSHD = "1" in local.conf to include sshd in the image.
+# WENDYOS_SSHD = "1" adds the OpenSSH server (sshd). It is off by default and
+# is for debug builds only.
 IMAGE_FEATURES += "${@oe.utils.ifelse(d.getVar('WENDYOS_SSHD') == '1', 'ssh-server-openssh', '')}"
+
+python () {
+    if d.getVar('WENDYOS_SSHD') == '1' and d.getVar('WENDYOS_DEBUG') != '1':
+        bb.fatal('WENDYOS_SSHD = "1" needs WENDYOS_DEBUG = "1": the SSH server is for debug images only')
+}
 
 # Common packages for all machines
 IMAGE_INSTALL:append = " \
@@ -362,26 +591,6 @@ IMAGE_ROOTFS_SIZE ?= "8192"
 # build past the floor==ceiling limit and fail it. This :append lands after the
 # include's :pn- override, hence the gate must live here.
 IMAGE_ROOTFS_EXTRA_SPACE:append = "${@' + 4096' if bb.utils.contains('DISTRO_FEATURES', 'systemd', True, False, d) and not d.getVar('WENDYOS_ROOTFS_SIZE_KB') else ''}"
-
-# A space-separated list of variable names that BitBake prints in the
-# "Build Configuration" banner at the start of a build.
-BUILDCFG_VARS += " \
-    WENDYOS_OTA \
-    WENDYOS_DATA_PART \
-    WENDYOS_DEBUG \
-    WENDYOS_DEBUG_UART \
-    WENDYOS_ENABLE_UART_LOGIN \
-    WENDYOS_ENABLE_VT_LOGIN \
-    WENDYOS_SSHD \
-    WENDYOS_USB_GADGET \
-    WENDYOS_USB_NET_MODE \
-    WENDYOS_MDNS_INTERFACES \
-    WENDYOS_PERSIST_JOURNAL_LOGS \
-    WENDYOS_UPDATE_BOOTLOADER \
-    WENDYOS_NVIDIA_DGPU \
-    WENDYOS_BUILD_VERSION \
-    WENDYOS_BUILD_COMMIT \
-    "
 
 # Include hardware-specific image configuration
 # These files contain IMAGE_INSTALL modifications and other hardware-specific settings

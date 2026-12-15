@@ -1,26 +1,29 @@
 # WendyOS x86 A/B fstab (wendyos-update OTA stack).
 #
-# Deliberately NO "/" entry: the rootfs slot is A/B and is mounted by the kernel
-# from the root= that GRUB sets per slot (root=PARTLABEL=rootfsA|rootfsB, see
-# grubAB.cfg), so a fixed root device here would be wrong on the other slot. GRUB
-# mounts "/" read-write via `rw` in the kernel cmdline, matching the RPi A/B fstab.
+# Deliberately NO "/" entry: the rootfs slot is A/B. GRUB names the slot on the
+# kernel command line (root=PARTLABEL=rootfsA|rootfsB, see grubAB.cfg), and the
+# initramfs mounts it, or the kernel when it carries no initramfs. A fixed root
+# device here would be wrong on the other slot. The command line carries `rw` and
+# no `ro`, so "/" is mounted read-write, matching the RPi A/B fstab.
 #
 # /var/volatile tmpfs: shipped by stock oe-core base-files (our custom fstab
 # replaces that file, so carry it). Keeps churny /var data in RAM.
 #
 # /boot is the shared EFI System Partition (GRUB + grubenv). It must stay mounted:
 # the wendyos-update grubenv connector (Phase 2) edits /boot/EFI/BOOT/grubenv via
-# grub-editenv. Referenced by LABEL, not a per-build PARTUUID, since OTA writes
-# only the rootfs slot and never re-partitions.
+# grub-editenv. Mounted through /dev/wendyos/boot, the boot partition of the disk
+# / is on: a label or name alone also matches the boot partition of a second
+# WendyOS disk.
 #
 # /data is grown to fill the disk on first boot. /config is the provisioning
 # partition. It is FAT today, and the type here is `auto` so this entry keeps
 # working after /config is converted to ext4 in place. All nofail. /boot is by
-# label. /config is by the udev link /dev/wendyos/config, the partition named
-# config on the disk / is mounted from (99-wendyos-config.rules). /data is by the
+# the udev link /dev/wendyos/boot (99-wendyos-boot.rules). /config is by the udev
+# link /dev/wendyos/config, the partition named config on the disk / is mounted
+# from (99-wendyos-config.rules). /data is by the
 # udev alias /dev/wendyos/data, the partition or the device-mapper node once
 # encrypted.
 tmpfs                   /var/volatile  tmpfs  defaults              0 0
-LABEL=boot              /boot    vfat  defaults,nofail          0 2
+/dev/wendyos/boot       /boot    vfat  defaults,nofail          0 2
 /dev/wendyos/config     /config  auto  defaults,nofail          0 0
 /dev/wendyos/data       /data    ext4  defaults,noatime,nofail  0 2

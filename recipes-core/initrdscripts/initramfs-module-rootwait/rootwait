@@ -1,0 +1,380 @@
+#!/bin/sh
+# Finds the root partition named by root= and gives its device path to the
+# root module (90-rootfs). A refusal, a timeout or a root without the init
+# program reboots the device.
+#
+# For root=PARTLABEL= and root=PARTUUID= the boot disk decides. GRUB reports the
+# partition it was loaded from in the EFI variable LoaderDevicePartUUID (its bli
+# module). With a report, only a candidate on the disk that holds that
+# partition is taken. Without one, a candidate is taken only when it is the
+# only one, and only after a short wait for other disks.
+#
+# A device updated over the air keeps the GRUB it was flashed with. A GRUB
+# without the bli module gives no report, so on such a device every boot waits
+# the settle time below, and a second disk with a partition of the same name
+# makes the module refuse and restart the device.
+#
+# The running system takes /config and /data from the root's disk and can
+# format what it finds there. So when several candidates, or several disks
+# with the reported partition, are seen at the same time, none is taken. A copy
+# of the boot disk that is seen alone can still be taken.
+#
+# /init sources this file into its own shell, which is PID 1, and the kernel
+# panics when PID 1 ends. Nothing here may end that shell: no exit, no set -e
+# or set -u, no arithmetic on a value not checked to be a number, and no
+# failing redirection on a special builtin such as ":".
+#
+# bootparam_* and ROOTFS_DIR are set by /init, and msg, fatal and
+# add_module_post_hook are its functions.
+
+rootwait_kmsg=/dev/kmsg
+rootwait_devdir=/dev
+rootwait_sysblock=/sys/block
+rootwait_efivars=/sys/firmware/efi/efivars
+rootwait_uptime=/proc/uptime
+# The vendor GUID of GRUB's LoaderDevicePartUUID variable.
+rootwait_guid=4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+
+# Without a report from GRUB, a lone candidate is taken only this long after
+# the module starts, in hundredths of a second: a second disk may still be
+# appearing. Not below 1 second: the kernel waits 1 second before it uses a new
+# USB disk.
+rootwait_settle=500
+
+rootwait_enabled() {
+    return 0
+}
+
+# $1 is the kernel log level: 6 for the normal course, 4 for a root= the module
+# leaves to the root module, 3 for a failure. The kernel log reaches the console
+# and, after the boot, the journal.
+rootwait_log() {
+    if ! echo "<$1>rootwait: $2" 2>/dev/null >"$rootwait_kmsg"; then
+        msg "rootwait: $2"
+    fi
+}
+
+# Sets rootwait_now to the time since boot in hundredths of a second, or to
+# nothing when /proc/uptime cannot be read.
+rootwait_clock() {
+    rootwait_now=""
+    rootwait_up=""
+    read -r rootwait_up 2>/dev/null <"$rootwait_uptime"
+    rootwait_up=${rootwait_up%% *}
+    case "$rootwait_up" in
+        *[!0-9.]* | *.*.*) return 0 ;;
+        [0-9]*.[0-9][0-9]) ;;
+        *) return 0 ;;
+    esac
+    rootwait_up=${rootwait_up%.*}${rootwait_up#*.}
+    # With a leading zero, ash reads octal, and a number such as 009 ends the shell.
+    while [ "${rootwait_up#0}" != "$rootwait_up" ] && [ -n "${rootwait_up#0}" ]; do
+        rootwait_up=${rootwait_up#0}
+    done
+    rootwait_now=$rootwait_up
+}
+
+# Sets rootwait_spent to the hundredths of a second since the module started.
+# It is never less than the time slept, so a clock that cannot be read still
+# ends the wait.
+rootwait_elapsed() {
+    rootwait_clock
+    rootwait_spent=$rootwait_slept
+    if [ -n "$rootwait_now" ] && [ -n "$rootwait_start" ] &&
+        [ $((rootwait_now - rootwait_start)) -gt "$rootwait_spent" ]; then
+        rootwait_spent=$((rootwait_now - rootwait_start))
+    fi
+}
+
+rootwait_seconds() {
+    printf '%d.%02d' $((rootwait_spent / 100)) $((rootwait_spent % 100))
+}
+
+rootwait_pause() {
+    sleep 0.5
+    rootwait_slept=$((rootwait_slept + 50))
+}
+
+# Sets rootwait_report to the partition ID that GRUB reported in
+# LoaderDevicePartUUID, in lower case. The efivarfs file holds 4 attribute
+# bytes, then the ID as UTF-16 text with a NUL at the end. Without a usable
+# report, sets rootwait_nowhy to the reason.
+rootwait_grub() {
+    rootwait_report=""
+    rootwait_nowhy=""
+    rootwait_file=$rootwait_efivars/LoaderDevicePartUUID-$rootwait_guid
+    if [ ! -d "$rootwait_efivars" ]; then
+        rootwait_nowhy="the firmware variables are not available"
+        return 0
+    fi
+    if [ ! -e "$rootwait_file" ]; then
+        rootwait_nowhy="the boot loader did not set LoaderDevicePartUUID"
+        return 0
+    fi
+    if [ ! -r "$rootwait_file" ]; then
+        rootwait_nowhy="LoaderDevicePartUUID cannot be read"
+        return 0
+    fi
+    rootwait_report=$(hexdump -v -e '/1 "%u "' "$rootwait_file" 2>/dev/null | awk '
+        { for (k = 1; k <= NF; k++) b[n++] = $k + 0 }
+        END {
+            if (n % 2) exit
+            for (i = 4; i + 1 < n; i += 2) {
+                if (b[i] == 0 && b[i + 1] == 0) break
+                # Only ASCII: a wider character could look like a hex digit once cut to a byte.
+                if (b[i + 1] != 0) exit
+                s = s sprintf("%c", b[i])
+            }
+            s = tolower(s)
+            if (s ~ /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/) print s
+        }')
+    if [ -z "$rootwait_report" ]; then
+        rootwait_nowhy="LoaderDevicePartUUID does not hold a partition ID"
+    fi
+}
+
+# Reads /sys only: no device is opened. Sets rootwait_cands to the candidates,
+# as disk/partition words, and rootwait_iddisks to the disks that hold the
+# partition GRUB reported.
+rootwait_scan() {
+    rootwait_cands=""
+    rootwait_iddisks=""
+    for rootwait_disk in "$rootwait_sysblock"/*; do
+        rootwait_hasid=""
+        for rootwait_part in "$rootwait_disk"/*; do
+            if [ ! -f "$rootwait_part/partition" ]; then
+                continue
+            fi
+            rootwait_this=${rootwait_disk##*/}/${rootwait_part##*/}
+            rootwait_event=$(cat "$rootwait_part/uevent" 2>/dev/null)
+            rootwait_name=""
+            rootwait_uuid=""
+            while IFS= read -r rootwait_line; do
+                case "$rootwait_line" in
+                    PARTNAME=*) rootwait_name=${rootwait_line#PARTNAME=} ;;
+                    PARTUUID=*) rootwait_uuid=${rootwait_line#PARTUUID=} ;;
+                esac
+            done <<EOF
+$rootwait_event
+EOF
+            case "$rootwait_uuid" in
+                *[[:upper:]]*) rootwait_uuid=$(printf '%s\n' "$rootwait_uuid" | tr '[:upper:]' '[:lower:]') ;;
+            esac
+            if [ -n "$rootwait_report" ] && [ "$rootwait_uuid" = "$rootwait_report" ]; then
+                rootwait_hasid=yes
+            fi
+            if { [ "$rootwait_form" = PARTLABEL ] && [ "$rootwait_name" = "$rootwait_want" ]; } ||
+                { [ "$rootwait_form" = PARTUUID ] && [ "$rootwait_uuid" = "$rootwait_want" ]; }; then
+                rootwait_cands="$rootwait_cands $rootwait_this"
+            fi
+        done
+        if [ -n "$rootwait_hasid" ]; then
+            rootwait_iddisks="$rootwait_iddisks ${rootwait_disk##*/}"
+        fi
+    done
+    rootwait_cands=${rootwait_cands# }
+    rootwait_iddisks=${rootwait_iddisks# }
+}
+
+rootwait_count() {
+    rootwait_n=$#
+}
+
+# Takes candidate $1 (disk/partition) once its device node exists.
+rootwait_ready() {
+    if [ -b "$rootwait_devdir/${1#*/}" ]; then
+        rootwait_take=$1
+    else
+        rootwait_wait="$rootwait_devdir/${1#*/} does not exist yet"
+    fi
+}
+
+# Sets rootwait_take to the candidate to take, rootwait_refuse to the reason
+# to give up now, or rootwait_wait to the reason to keep waiting.
+rootwait_choose() {
+    rootwait_take=""
+    rootwait_refuse=""
+    rootwait_wait=""
+    if [ -n "$rootwait_report" ]; then
+        # R1: the boot disk is the disk that holds the partition GRUB reported.
+        # shellcheck disable=SC2086 # one word per disk
+        rootwait_count $rootwait_iddisks
+        if [ "$rootwait_n" -gt 1 ]; then
+            rootwait_how="the partition GRUB reported, $rootwait_report, is on more than one disk: $rootwait_iddisks"
+            rootwait_refuse="more than one disk holds the partition GRUB reported: $rootwait_iddisks"
+            return 0
+        fi
+        if [ "$rootwait_n" -eq 0 ]; then
+            rootwait_how="no disk holds the partition GRUB reported, $rootwait_report, yet"
+            rootwait_wait="the boot disk has not appeared yet"
+            return 0
+        fi
+        rootwait_how="boot disk $rootwait_iddisks: it holds the partition GRUB reported, $rootwait_report"
+        rootwait_mine=""
+        for rootwait_c in $rootwait_cands; do
+            if [ "${rootwait_c%/*}" = "$rootwait_iddisks" ]; then
+                rootwait_mine="$rootwait_mine $rootwait_c"
+            fi
+        done
+        # shellcheck disable=SC2086 # one word per candidate
+        rootwait_count $rootwait_mine
+        if [ "$rootwait_n" -gt 1 ]; then
+            rootwait_refuse="more than one candidate on the boot disk"
+        elif [ "$rootwait_n" -eq 1 ]; then
+            rootwait_ready "${rootwait_mine# }"
+        else
+            rootwait_wait="no candidate on the boot disk yet"
+        fi
+        return 0
+    fi
+    # R2: no report, so only the candidates count.
+    rootwait_how="boot disk unknown: GRUB gave no report: $rootwait_nowhy"
+    # shellcheck disable=SC2086 # one word per candidate
+    rootwait_count $rootwait_cands
+    if [ "$rootwait_n" -gt 1 ]; then
+        rootwait_refuse="more than one candidate, and the boot disk is unknown"
+    elif [ "$rootwait_n" -eq 0 ]; then
+        rootwait_wait="no candidate yet"
+    elif [ "$rootwait_spent" -lt "$rootwait_settle" ]; then
+        rootwait_wait="one candidate, but the boot disk is unknown: waiting $((rootwait_settle / 100)) seconds for other disks"
+    else
+        rootwait_ready "$rootwait_cands"
+    fi
+}
+
+# Reports why no root was taken, pauses so the message can be read, and
+# reboots through /init's fatal, which bootparam_init_fatal_reboot turns into
+# a reboot.
+rootwait_fail() {
+    rootwait_log 3 "looked for root=$rootwait_root; $rootwait_how"
+    rootwait_log 3 "candidates (disk/partition): ${rootwait_cands:-none}"
+    rootwait_log 3 "no root taken after $(rootwait_seconds) s: $1"
+    sleep 5
+    fatal "rootwait: no root partition taken, rebooting"
+}
+
+rootwait_device() {
+    rootwait_how="no boot disk needed: root= names the device"
+    while [ ! -b "$bootparam_root" ]; do
+        rootwait_elapsed
+        if [ "$rootwait_spent" -ge 6000 ]; then
+            rootwait_fail "$bootparam_root did not appear within 60 seconds"
+            return 0
+        fi
+        rootwait_pause
+    done
+    rootwait_elapsed
+    rootwait_log 6 "took $bootparam_root for root=$rootwait_root after $(rootwait_seconds) s"
+}
+
+# True when $1, a path inside the mounted root, ends at a regular file with an
+# execute bit. Anything else must fail: switch_root cannot start it, PID 1 ends
+# and the kernel panics. Links of the last path part are followed inside the
+# root: an absolute target from here would name a file of the initramfs. Only
+# those are followed. A folder link on the way, such as /sbin -> usr/sbin, is
+# left to the kernel, which is right for a relative link but would look into
+# the initramfs for an absolute one. A relative target that climbs above the
+# root with .. also ends in the initramfs. Neither case is handled. The limit
+# of 40 links is the kernel's own (MAXSYMLINKS) and ends a loop.
+rootwait_exists() {
+    rootwait_path=$ROOTFS_DIR$1
+    rootwait_hops=0
+    while [ -L "$rootwait_path" ]; do
+        if [ "$rootwait_hops" -ge 40 ]; then
+            return 1
+        fi
+        rootwait_hops=$((rootwait_hops + 1))
+        rootwait_target=$(readlink "$rootwait_path" 2>/dev/null)
+        case "$rootwait_target" in
+            "") return 1 ;;
+            /*) rootwait_path=$ROOTFS_DIR$rootwait_target ;;
+            *) rootwait_path=${rootwait_path%/*}/$rootwait_target ;;
+        esac
+    done
+    [ -f "$rootwait_path" ] && [ -x "$rootwait_path" ]
+}
+
+# Called by /init after each module. After the root module has mounted the
+# root, checks that the root holds the program the finish module starts.
+rootwait_check_init() {
+    if [ "$1" != post ] || [ "$2" != rootfs ] || [ -z "$ROOTFS_DIR" ]; then
+        return 0
+    fi
+    rootwait_init=${bootparam_init:-/sbin/init}
+    if rootwait_exists "$rootwait_init"; then
+        rootwait_log 6 "the root $bootparam_root holds $rootwait_init"
+        return 0
+    fi
+    rootwait_log 3 "looked for $rootwait_init on the root $bootparam_root: it is missing, so the root is not used"
+    umount "$ROOTFS_DIR"
+    sleep 5
+    fatal "rootwait: the root has no init program, rebooting"
+}
+
+rootwait_run() {
+    # The stock fatal checks this before init_fatal_sh, so a reboot wins.
+    # shellcheck disable=SC2034
+    bootparam_init_fatal_reboot=true
+    add_module_post_hook rootwait_check_init
+    rootwait_slept=0
+    rootwait_clock
+    rootwait_start=$rootwait_now
+    rootwait_root=$bootparam_root
+    rootwait_cands=""
+    rootwait_how=""
+    rootwait_log 6 "root=$bootparam_root init=${bootparam_init:-/sbin/init}"
+    if [ -n "$bootparam_init_fatal_sh" ]; then
+        rootwait_log 6 "init_fatal_sh is ignored: a failure reboots"
+    fi
+    rootwait_form=""
+    case "$bootparam_root" in
+        PARTLABEL=?*)
+            rootwait_form=PARTLABEL
+            rootwait_want=${bootparam_root#PARTLABEL=}
+            ;;
+        PARTUUID=?*)
+            rootwait_form=PARTUUID
+            rootwait_want=$(printf '%s\n' "${bootparam_root#PARTUUID=}" | tr '[:upper:]' '[:lower:]')
+            ;;
+        "$rootwait_devdir"/?*)
+            rootwait_device
+            return 0
+            ;;
+        *)
+            rootwait_log 4 "root=$bootparam_root is not PARTLABEL=, PARTUUID= or a device path: left to the root module, which cannot find a UUID= or LABEL= root without udev, so the device then reboots after its short wait"
+            return 0
+            ;;
+    esac
+
+    rootwait_grub
+    if [ -n "$rootwait_report" ]; then
+        rootwait_log 6 "GRUB reported partition $rootwait_report as the one it was loaded from"
+    else
+        rootwait_log 6 "GRUB gave no report: $rootwait_nowhy"
+    fi
+    rootwait_said=""
+    while :; do
+        rootwait_scan
+        rootwait_elapsed
+        rootwait_choose
+        if [ -n "$rootwait_take" ]; then
+            break
+        fi
+        if [ -n "$rootwait_refuse" ]; then
+            rootwait_fail "$rootwait_refuse"
+            return 0
+        fi
+        if [ "$rootwait_spent" -ge 6000 ]; then
+            rootwait_fail "nothing to take within 60 seconds: $rootwait_wait"
+            return 0
+        fi
+        if [ "$rootwait_wait" != "$rootwait_said" ]; then
+            rootwait_log 6 "waiting: $rootwait_wait"
+            rootwait_said=$rootwait_wait
+        fi
+        rootwait_pause
+    done
+    bootparam_root=$rootwait_devdir/${rootwait_take#*/}
+    rootwait_log 6 "$rootwait_how"
+    rootwait_log 6 "took $bootparam_root for root=$rootwait_root after $(rootwait_seconds) s"
+}

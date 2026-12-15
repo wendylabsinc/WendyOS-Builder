@@ -6,7 +6,12 @@
 
 set -Eeuo pipefail
 
-ENV_FILE="/etc/default/wendyos-cuda"
+# The file is made again at every boot, so it lives in /run.
+# Nothing reads it since commit 5ab4603 (2026-04-27) removed
+# 'EnvironmentFile=-/etc/default/wendyos-cuda' from wendyos-agent.service.
+# It is moved rather than removed, so whether it is still needed stays open.
+ENV_DIR="/run/wendyos"
+ENV_FILE="$ENV_DIR/cuda"
 
 # Logging (output to stderr so it doesn't pollute function return values)
 log() {
@@ -50,6 +55,8 @@ main() {
     fi
 
     log "Generating CUDA environment file for version $cuda_ver"
+
+    install -d -m 0755 "$ENV_DIR"
 
     # Generate environment file
     # Note: Yocto builds use /usr/local/cuda-X.X/lib/ (not lib64) and /usr/lib/ (not aarch64-linux-gnu)

@@ -180,11 +180,12 @@ delete those two files first (your edits go with them), then run
 
 #### Development image
 
-Jetson, Raspberry Pi, Orange Pi, Dragonwing and UNO Q images have no SSH server
-and no login prompt. A development image turns on SSH (`WENDYOS_SSHD`), login
+Images have no SSH server, and only VM images have a login prompt, on the
+serial console. A development image turns on SSH (`WENDYOS_SSHD`), login
 prompts on the serial console and on a screen, debugging tools
 (`WENDYOS_DEBUG`) and boot messages on the serial console
-(`WENDYOS_DEBUG_UART`).
+(`WENDYOS_DEBUG_UART`). Built locally, it gives the `wendy` account the
+password `wendy`.
 
 To build one, run the setup script with `--debug` instead of `make setup`.
 It runs from the project folder, so go up one level first:
@@ -208,10 +209,11 @@ To change a setting, add a line to `build/conf/local.conf`, for example
 
 | Variable | Default | What it does |
 |----------|---------|--------------|
-| `WENDYOS_SSHD` | `0`; `1` on x86 and VMs | Adds the OpenSSH server. |
+| `WENDYOS_SSHD` | `0` | Adds the OpenSSH server. `1` needs `WENDYOS_DEBUG = "1"`, or the build fails. |
 | `WENDYOS_ENABLE_UART_LOGIN` | `0`; `1` on VMs | Login prompt on the serial console. |
 | `WENDYOS_ENABLE_VT_LOGIN` | `0` | Login prompt on a connected screen. |
 | `WENDYOS_DEBUG` | `0` | Adds debugging tools. |
+| `WENDYOS_CONSOLE_AUTOLOGIN` | `0` | Opens a root shell without a login on the enabled serial console and screen. CI pull-request builds only. See [local credentials](docs/security-local-credentials.md). |
 | `WENDYOS_DEBUG_UART` | `0` | Kernel and boot messages on the serial console. |
 | `WENDYOS_USB_GADGET` | per board | Networking and a serial port over the board's USB device port. |
 | `WENDYOS_USB_NET_MODE` | `link-local` | How the USB network gets addresses: `link-local`, `dhcp-client` or `dhcp-server`. |
@@ -222,9 +224,6 @@ To change a setting, add a line to `build/conf/local.conf`, for example
 
 A few things to know:
 
-- **SSH on x86 and VMs** is turned on with a board-specific name, so
-  `WENDYOS_SSHD = "0"` does not turn it off. Use
-  `WENDYOS_SSHD:x86-wendyos = "0"` or `WENDYOS_SSHD:vm-wendyos = "0"`.
 - **Some boards fix a value** in their machine config, which `local.conf`
   cannot change. For example, Dragonwing and UNO Q always have the USB gadget
   on and `/data` encryption support off.
@@ -469,13 +468,19 @@ Problems on a Raspberry Pi 5? See
 
 ### Logging in
 
-You manage a device with the `wendy` CLI, so Jetson, Raspberry Pi, Orange Pi,
-Dragonwing and UNO Q images have no SSH server and no login prompt. A
-[development image](#development-image) has both. x86 PCs and VMs include SSH
-by default, and VMs also have a serial console login.
+You manage a device with the `wendy` CLI, so images have no SSH server, and
+only VM images have a login prompt, on the serial console. A
+[development image](#development-image) has both.
 
-Log in as `wendy` with password `wendy`. Root login is always disabled. For how
-`sudo` works, see [docs/security-sudo.md](docs/security-sudo.md).
+Log in as `wendy`. The `wendy` password is locked on new images. The one
+exception is an image built locally with `bootstrap.sh --debug`: there the
+password is `wendy`. Before using password login on any other image, provision
+a unique password through an authenticated Agent host shell. See
+[local credentials](docs/security-local-credentials.md) for provisioning,
+password requirements, and the effect of an A/B update.
+
+Root login is always disabled. For how `sudo` works, see
+[docs/security-sudo.md](docs/security-sudo.md).
 
 ### Updates
 

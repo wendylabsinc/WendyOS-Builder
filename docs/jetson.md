@@ -288,4 +288,6 @@ wendy discover
 The device appears as `wendyos-<adjective>-<noun>.local`. Release images have
 no SSH server. On a development image (built with `bootstrap.sh --debug`), you
 can also log in with `ssh wendy@wendyos-<adjective>-<noun>.local` (password
-`wendy`).
+`wendy`). Only an image built locally this way has that password. On any other
+image, provision one first, as
+[local credentials](security-local-credentials.md) describes.

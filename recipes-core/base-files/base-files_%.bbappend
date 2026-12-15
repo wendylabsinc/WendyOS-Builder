@@ -1,9 +1,8 @@
 
 FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 
-# Provide our custom /etc/hosts, profile.d defaults, console branding, and sysctl
+# Provide our profile.d defaults, console branding, and sysctl
 SRC_URI += " \
-    file://hosts \
     file://profile.d/wendyos-defaults.sh \
     file://issue \
     file://issue.net \
@@ -13,8 +12,6 @@ SRC_URI += " \
     "
 
 do_install:append() {
-    install -m 0644 ${UNPACKDIR}/hosts ${D}${sysconfdir}/hosts
-
     # Install profile.d defaults
     install -d ${D}${sysconfdir}/profile.d
     install -m 0755 ${UNPACKDIR}/profile.d/wendyos-defaults.sh ${D}${sysconfdir}/profile.d/wendyos-defaults.sh
@@ -38,10 +35,12 @@ do_install:append() {
     : > ${D}${sysconfdir}/motd
 }
 
-# Make it a config file so local edits survive upgrades
-CONFFILES:${PN} += "${sysconfdir}/hosts"
-
-hostname:pn-base-files = "wendyos"
+# Ship no /etc/hostname. Then base-files also adds no 127.0.1.1 line to
+# /etc/hosts. The boot script (wendyos-hostname.service) sets each device's
+# own name. Until it runs, systemd uses DEFAULT_HOSTNAME from os-release. A
+# fixed name in /etc/hosts would be wrong once the device has its own name.
+# The "myhostname" entry in nsswitch.conf answers for the running name.
+hostname:pn-base-files = ""
 
 # RPi5-specific extensions — isolated so other builds are unaffected
 require ${@'rpi-base-files.inc' if 'rpi' in d.getVar('MACHINEOVERRIDES').split(':') else ''}

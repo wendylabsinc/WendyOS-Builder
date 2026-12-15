@@ -1,6 +1,11 @@
 [Unit]
 Description=Wendy Agent
 After=network.target dbus.service containerd.service gadget-setup.service
+# The identity script rewrites the mDNS service file at each boot, and the
+# agent writes its own records into that file when it starts. Start the agent
+# after it, so the two do not write at the same time and lose the agent's
+# change. Order only. Same line as the agent repository's own unit.
+After=wendyos-identity.service avahi-daemon.service
 Wants=network.target
 Requires=containerd.service
 

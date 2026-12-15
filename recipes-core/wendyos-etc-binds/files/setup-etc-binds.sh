@@ -23,6 +23,10 @@ IDENTITY_CRED_NAME="wendyos-identity"
 # nothing proves where it came from.
 LEGACY_TAR="${BACKUP_DIR}/configuration.tar"
 
+# 10-data.conf skips the /etc overlay while this file exists. The path must
+# match the condition there.
+RESTORE_FAILED="/run/wendyos/etc-restore-failed"
+
 # The TPM that unseals IDENTITY_CRED; the Jetson fTPM appears seconds into boot.
 TPM_DEV=/dev/tpmrm0
 TPM_WAIT=90
@@ -163,12 +167,39 @@ restore_identity() {
         # must not leave the uuid that makes the next one keep its files.
         # -v so the journal names every file, which is the only record that
         # the device kept its identity across the conversion.
-        if ! tar -C "$data" -xpvf "$plain" "$skip" --exclude=etc/wendyos/device-uuid ||
+        #
+        # --xattrs and --xattrs-include are for the folder
+        # /data/etc-overlay/etc, which the archive also holds. The overlay
+        # records a folder that was deleted and made again in the attribute
+        # trusted.overlay.opaque, and a renamed folder in
+        # trusted.overlay.redirect. Without them the restore brings back files
+        # of the image that the owner deleted, and empties a folder the owner
+        # renamed. GNU tar 1.35 with --xattrs sets only user.* attributes when
+        # it unpacks, unless --xattrs-include names others (xattrs_kw_included
+        # in tar's src/xattrs.c). Setting a trusted.* attribute needs root with
+        # CAP_SYS_ADMIN, which this unit has. Tested on a Thor on 2026-11-30
+        # with a throwaway overlay: without these options a deleted file came
+        # back and a renamed folder lost its contents. With them the restored
+        # folder matched the original.
+        #
+        # This runs before systemd-confext lays the overlay (10-data.conf
+        # orders it after this unit), so the folder is written while no
+        # overlay uses it.
+        if ! tar -C "$data" -xpvf "$plain" "$skip" --exclude=etc/wendyos/device-uuid \
+                --xattrs --xattrs-include='trusted.overlay.*' ||
             ! sync ||
-            { [ -n "$sealed_uuid" ] && ! tar -C "$data" -xpvf "$plain" "$skip" etc/wendyos/device-uuid; }
+            { [ -n "$sealed_uuid" ] && ! tar -C "$data" -xpvf "$plain" "$skip" etc/wendyos/device-uuid \
+                --xattrs --xattrs-include='trusted.overlay.*'; }
         then
             log_error "Phase 0: failed to extract ${cred}, keeping it for the next boot"
             rc=1
+
+            if install -d -m 0755 "$(dirname "${RESTORE_FAILED}")" && touch "${RESTORE_FAILED}"
+            then
+                log_info "Phase 0: wrote ${RESTORE_FAILED}, the /etc overlay is skipped on this boot"
+            else
+                log_error "Phase 0: failed to write ${RESTORE_FAILED}, the /etc overlay will be laid over the partly restored /data/etc-overlay/etc"
+            fi
         fi
     fi
     rm -f "$plain"
@@ -231,7 +262,8 @@ log_info "Setting up persistent /etc bind mounts from /data"
 # PHASE 0: put back what a /data encryption conversion carried across the wipe.
 #
 # Converting /data to LUKS destroys it, so wendyos-data.sh seals the device
-# identity, the saved network connections and the agent's cloud enrollment on
+# identity, the saved network connections, the agent's cloud enrollment and
+# the changes made to /etc on the device (the folder /data/etc-overlay/etc) on
 # /config first, and writes them into the new volume itself. A conversion that
 # rolled back or was cut short leaves the sealed copy, and this puts it back.
 # Without it the device comes back with a new uuid and a new name, a stranger

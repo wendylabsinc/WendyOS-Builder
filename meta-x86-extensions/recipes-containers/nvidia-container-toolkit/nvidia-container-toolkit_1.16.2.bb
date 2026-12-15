@@ -1,6 +1,6 @@
 SUMMARY = "NVIDIA Container Toolkit (nvidia-ctk) for CDI device generation"
 DESCRIPTION = "The NVIDIA Container Toolkit CLI (nvidia-ctk) and runtime. On WendyOS \
-x86 it is used to generate the CDI spec (/etc/cdi/nvidia.yaml) that containerd and \
+x86 it is used to generate the CDI spec (/run/cdi/nvidia.yaml) that containerd and \
 nerdctl consume for GPU access. Device enumeration goes through NVML, which is \
 shipped by nvidia-userspace, so the legacy libnvidia-container path is not needed."
 HOMEPAGE = "https://github.com/NVIDIA/nvidia-container-toolkit"
