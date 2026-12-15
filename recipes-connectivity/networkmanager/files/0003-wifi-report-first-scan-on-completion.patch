@@ -1,0 +1,22 @@
+Subject: [PATCH] wifi: publish LastScan when the first scan completes
+
+LastScan is the boot-time timestamp of the last finished Wi-Fi scan.
+Publishing it at the start of the first scan also wakes nmcli's
+--rescan yes waiter before any new access point results are available.
+Keep the initial unknown value until the scanning state returns to idle.
+
+Upstream-Status: Pending
+---
+diff --git a/src/core/devices/wifi/nm-device-wifi.c b/src/core/devices/wifi/nm-device-wifi.c
+index 9f4439510a..9391aea245 100644
+--- a/src/core/devices/wifi/nm-device-wifi.c
++++ b/src/core/devices/wifi/nm-device-wifi.c
+@@ -467,7 +467,7 @@ _scan_notify_is_scanning(NMDeviceWifi *self)
+ 
+     priv->scan_is_scanning = scanning;
+ 
+-    if (!scanning || priv->scan_last_complete_msec == 0) {
++    if (!scanning) {
+         last_scan_changed             = TRUE;
+         priv->scan_last_complete_msec = nm_utils_get_monotonic_timestamp_msec();
+     }

@@ -115,6 +115,7 @@ Options:
   --debug      Enable debug build flags in build/conf/auto.conf:
                  WENDYOS_DEBUG="1", WENDYOS_DEBUG_UART="1", WENDYOS_SSHD="1",
                  WENDYOS_ENABLE_UART_LOGIN="1", WENDYOS_ENABLE_VT_LOGIN="1"
+               The wendy account gets the password "wendy".
   --history    Enable buildhistory tracking in build/conf/auto.conf:
                  INHERIT+="buildhistory", BUILDHISTORY_COMMIT="1",
                  BUILDHISTORY_FEATURES="image package"
@@ -625,6 +626,8 @@ declare -a repos=(
     "1|${URL_RPI}||${SRCREV_RPI}"
     "1|${URL_QCOM}||${SRCREV_QCOM}"
     "1|${URL_SECURITY}||${SRCREV_SECURITY}"
+    "1|${URL_ROCKCHIP}||${SRCREV_ROCKCHIP}"
+    "1|${URL_ARM}||${SRCREV_ARM}"
 )
 
 # Append any extras declared by the override file.

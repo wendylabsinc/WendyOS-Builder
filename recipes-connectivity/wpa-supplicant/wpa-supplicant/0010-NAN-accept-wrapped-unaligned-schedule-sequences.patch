@@ -1,0 +1,49 @@
+Subject: [PATCH] NAN: accept peer unaligned schedules after sequence rollover
+
+A peer transmitting fresh unaligned schedules eventually wraps its
+eight-bit sequence ID. A numeric maximum of 255 then rejects every future
+update on the same peer. Compare serial numbers modulo 256 when finding
+the newest stored entry and when accepting an incoming entry.
+
+Upstream-Status: Pending
+---
+diff --git a/src/nan/nan.c b/src/nan/nan.c
+index 74a484d..e9be38c 100644
+--- a/src/nan/nan.c
++++ b/src/nan/nan.c
+@@ -1296,6 +1296,15 @@ static void nan_parse_peer_elem_container(struct nan_data *nan,
+ }
+ 
+ 
++/* ULW sequence IDs are eight-bit serial numbers. */
++static bool nan_ulw_seq_after(u8 seq, u8 previous)
++{
++	u8 distance = seq - previous;
++
++	return distance != 0 && distance < 128;
++}
++
++
+ static int nan_parse_peer_ulw(const struct nan_attrs *attrs,
+ 			      const struct nan_peer_info *cur_info,
+ 			      struct nan_peer_info *info, bool keep_order)
+@@ -1315,7 +1324,8 @@ static int nan_parse_peer_ulw(const struct nan_attrs *attrs,
+ 		if (!keep_order)
+ 			break;
+ 		ulw = (const struct nan_unaligned_sched *) cur->data;
+-		if (!max_seq_id_valid || ulw->seq_id > max_seq_id) {
++		if (!max_seq_id_valid ||
++		    nan_ulw_seq_after(ulw->seq_id, max_seq_id)) {
+ 			max_seq_id = ulw->seq_id;
+ 			max_seq_id_valid = true;
+ 		}
+@@ -1326,7 +1336,8 @@ static int nan_parse_peer_ulw(const struct nan_attrs *attrs,
+ 		const struct nan_unaligned_sched *ulw =
+ 			(const struct nan_unaligned_sched *) attr->ptr;
+ 
+-		if (max_seq_id_valid && ulw->seq_id <= max_seq_id) {
++		if (max_seq_id_valid &&
++		    !nan_ulw_seq_after(ulw->seq_id, max_seq_id)) {
+ 			wpa_printf(MSG_DEBUG,
+ 				   "NAN: Skip old ULW entry with seq_id=%u",
+ 				   ulw->seq_id);

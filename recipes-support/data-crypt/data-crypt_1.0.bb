@@ -64,10 +64,13 @@ FILES:${PN} = " \
 #                         run it
 #   parted                parted resizepart and partprobe
 #   e2fsprogs-mke2fs      mkfs.ext4, inside the new container
-#   coreutils             basename, readlink, cat, head, date, tr, sync
-#   tar                   the archive preserve_identity() writes to
-#                         /config/backup before the wipe, and that
-#                         setup-etc-binds.sh extracts on the next boot. It is
+#   systemd-extra-utils   systemd-creds, which seals the identity carried across
+#                         the wipe to the TPM. systemd only recommends it
+#   coreutils             basename, readlink, cat, head, date, tr, sync,
+#                         sha256sum, stat
+#   tar                   the archive preserve_identity() packs before the
+#                         wipe, and that the conversion, or setup-etc-binds.sh
+#                         after a rollback, extracts. It is
 #                         here rather than in data-device because data-device
 #                         ships fleet-wide, including RPi, which can never
 #                         encrypt, while this recipe lands exactly where the
@@ -98,6 +101,7 @@ FILES:${PN} = " \
 RDEPENDS:${PN} = " \
     cryptsetup \
     systemd-crypt \
+    systemd-extra-utils \
     util-linux-sfdisk \
     parted \
     e2fsprogs-mke2fs \

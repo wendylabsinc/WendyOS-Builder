@@ -1,0 +1,62 @@
+Subject: [PATCH] wifi: iwlwifi: mld: report failed deferred NAN schedule
+ updates
+
+The firmware completes a deferred NAN schedule update with a status.
+On failure the driver only logged it and then called
+ieee80211_nan_sched_update_done(), which always tells user space that
+the update succeeded.
+
+mac80211 cannot pass a failure: ieee80211_nan_sched_update_done() takes
+no status and always calls cfg80211_nan_sched_update_done() with
+success set. cfg80211 can carry a failure and sends one event per
+pending update. So on failure, call cfg80211_nan_sched_update_done()
+with success cleared first. cfg80211 then drops the report from
+mac80211, and mac80211 still leaves its deferred state, so the next
+schedule update is not refused with -EBUSY.
+
+mac80211 has already installed the new schedule and cannot restore the
+old one. After a failure the kernel may run the new schedule while user
+space keeps the old one, until user space sets a new schedule.
+
+Upstream-Status: Pending
+---
+ drivers/net/wireless/intel/iwlwifi/mld/nan.c | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/wireless/intel/iwlwifi/mld/nan.c b/drivers/net/wireless/intel/iwlwifi/mld/nan.c
+index fffc82367f65..9ff6d08dd198 100644
+--- a/drivers/net/wireless/intel/iwlwifi/mld/nan.c
++++ b/drivers/net/wireless/intel/iwlwifi/mld/nan.c
+@@ -901,6 +901,7 @@ void iwl_mld_handle_nan_sched_update_completed_notif(struct iwl_mld *mld,
+ {
+ 	struct iwl_nan_sched_update_completed_notif *notif = (void *)pkt->data;
+ 	struct ieee80211_vif *vif = mld->nan_device_vif;
++	bool failed;
+ 
+ 	if (IWL_FW_CHECK(mld, !vif,
+ 			 "NAN: schedule update completed without NAN vif\n"))
+@@ -914,12 +915,22 @@ void iwl_mld_handle_nan_sched_update_completed_notif(struct iwl_mld *mld,
+ 	 * Deferred schedule update should not fail in firmware since all
+ 	 * channels and links were added.
+ 	 */
+-	IWL_FW_CHECK(mld, notif->status != IWL_NAN_SCHED_UPDATE_SUCCESS,
+-		     "NAN: deferred schedule update failed\n");
++	failed = IWL_FW_CHECK(mld,
++			      notif->status != IWL_NAN_SCHED_UPDATE_SUCCESS,
++			      "NAN: deferred schedule update failed (status %u)\n",
++			      notif->status);
+ 
+ 	if (WARN_ON(!vif->cfg.nan_sched.deferred))
+ 		return;
+ 
++	/*
++	 * mac80211 always reports success. Report the failure first; cfg80211
++	 * then drops the second report, and mac80211 still leaves deferred mode.
++	 */
++	if (failed)
++		cfg80211_nan_sched_update_done(ieee80211_vif_to_wdev(vif), false,
++					       GFP_KERNEL);
++
+ 	ieee80211_nan_sched_update_done(vif);
+ }
+ 

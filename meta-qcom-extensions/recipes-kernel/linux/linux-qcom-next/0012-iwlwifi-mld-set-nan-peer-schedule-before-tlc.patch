@@ -1,0 +1,48 @@
+Subject: [PATCH] wifi: iwlwifi: mld: install NAN peer schedule before rate setup
+
+The firmware uses each peer's schedule to associate its PHYs with that
+peer. Send the schedule first and return its status before configuring
+rates. Refresh only the NDI stations that refer to the updated NMI.
+
+Upstream-Status: Pending
+---
+diff --git a/drivers/net/wireless/intel/iwlwifi/mld/nan.c b/drivers/net/wireless/intel/iwlwifi/mld/nan.c
+--- a/drivers/net/wireless/intel/iwlwifi/mld/nan.c
++++ b/drivers/net/wireless/intel/iwlwifi/mld/nan.c
+@@ -953,14 +953,7 @@
+ 		.dataflags[1] = IWL_HCMD_DFL_DUP,
+ 	};
+ 	struct ieee80211_sta *iter;
+-
+-	/* Update TLC in case peer channels were added/removed/updated */
+-	for_each_station(iter, mld->hw) {
+-		struct iwl_mld_sta *tmp = iwl_mld_sta_from_mac80211(iter);
+-
+-		if (tmp->sta_type == STATION_TYPE_NAN_PEER_NDI)
+-			iwl_mld_config_tlc(mld, tmp->vif, iter);
+-	}
++	int ret;
+ 
+ 	for (int i = 0; i < ARRAY_SIZE(sched->maps); i++) {
+ 		if (sched->maps[i].map_id == CFG80211_NAN_INVALID_MAP_ID)
+@@ -1013,5 +1006,18 @@
+ 		}
+ 	}
+ 
+-	return iwl_mld_send_cmd(mld, &hcmd);
+-}
++	ret = iwl_mld_send_cmd(mld, &hcmd);
++	if (ret)
++		return ret;
++
++	/* Program rates after the firmware accepts this peer's schedule. */
++	for_each_station(iter, mld->hw) {
++		struct iwl_mld_sta *tmp = iwl_mld_sta_from_mac80211(iter);
++
++		if (tmp->sta_type == STATION_TYPE_NAN_PEER_NDI &&
++		    wiphy_dereference(mld->wiphy, iter->nmi) == sta)
++			iwl_mld_config_tlc(mld, tmp->vif, iter);
++	}
++
++	return 0;
++}

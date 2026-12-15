@@ -17,6 +17,8 @@
 #                               meta-tpm is not layered. See vm-distro.inc.
 # create_lib64_compat is KEPT (below) — it is not NVIDIA-only in effect.
 
+inherit wendyos-links-check
+
 # A/B rootfs sizing: image == slot == .wendy payload, pinned to one constant via
 # floor==ceiling, so an OTA image can never outgrow its fixed on-device slot. The
 # VM machine overrides WENDYOS_ROOTFS_SIZE_KB:vm-wendyos from its own
@@ -26,12 +28,10 @@
 # requires this same file, so requiring it here too is idempotent.
 require conf/distro/include/wendyos-rootfs-size.inc
 
-# sshd on: a VM is a developer target and there is no serial cable to fall back on.
-WENDYOS_SSHD:vm-wendyos ?= "1"
-
-# kernel-image puts /boot/${KERNEL_IMAGETYPE} (bzImage on x86_64, Image on arm64)
-# INSIDE the rootfs so GRUB can load the kernel from the selected A/B slot's own
-# /boot (vm-grubAB-x64.cfg / vm-grubAB-aa64.cfg),
+# kernel-image puts the link /boot/${KERNEL_IMAGETYPE} (bzImage on x86_64, Image
+# on arm64) INSIDE the rootfs, and install_bundled_kernel in wendyos-image.bb adds
+# the kernel file it points to, so GRUB can load the kernel from the selected A/B
+# slot's own /boot (vm-grubAB-x64.cfg / vm-grubAB-aa64.cfg),
 # keeping each slot self-contained. The ESP carries only GRUB + grubenv
 # (install-kernel-into-boot-dir=false in the wks), never the kernel.
 # grub-editenv edits the A/B grubenv (EFI/BOOT/grubenv) from Linux — needed by the
@@ -45,8 +45,8 @@ IMAGE_INSTALL:append = " \
 
 # A/B wic build: GPT + ext4 label tooling, and DO NOT let wic write an fstab. The
 # stock wic fstab update would bake a single "/" entry, wrong on the other slot;
-# the A/B fstab (vm-wendy-fstab, no "/" entry, LABEL mounts plus the
-# /dev/wendyos/data alias) is installed by base-files instead. Mirrors
+# the A/B fstab (vm-wendy-fstab, no "/" entry, mounts through the
+# /dev/wendyos links) is installed by base-files instead. Mirrors
 # x86-image.inc / rpi-image.inc.
 WIC_CREATE_EXTRA_ARGS ?= "--no-fstab-update"
 do_image_wic[depends] += " \

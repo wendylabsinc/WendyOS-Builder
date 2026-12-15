@@ -45,19 +45,25 @@ python __anonymous() {
 # Run after olddefconfig has resolved all fragments. Updating CONFIG_LOCALVERSION
 # here lets kbuild syncconfig generate the final release before compilation;
 # .config then carries the same identity into shared_workdir and the devkit.
-# The source is the kernel recipe's job. On Qualcomm, today the only kernel that
-# sets WENDYOS_DRIVER_DEVKIT_MODULES, meta-qcom turns CONFIG_LOCALVERSION_AUTO off
-# and adds the commit and the number of patches through KERNEL_LOCALVERSION. A
-# patch edited without changing the patch count leaves the release unchanged.
+# On Qualcomm, today the only kernel that sets WENDYOS_DRIVER_DEVKIT_MODULES,
+# meta-qcom turns CONFIG_LOCALVERSION_AUTO off and adds the commit and the number
+# of patches through KERNEL_LOCALVERSION. That misses a patch edited without
+# changing the count, so the fingerprint also hashes the applied patches.
 python wendyos_set_kernel_config_identity() {
+    import hashlib
     import pathlib
     import subprocess
     import sys
+    import oe.patch
 
+    patches = hashlib.sha256()
+    for url in oe.patch.src_patches(d):
+        path = pathlib.Path(bb.fetch.decodeurl(url)[2])
+        patches.update(path.name.encode() + b'\0' + path.read_bytes() + b'\0')
     helper = pathlib.Path(d.getVar('UNPACKDIR')) / 'kernel-config-identity.py'
     config = pathlib.Path(d.getVar('B')) / '.config'
-    result = subprocess.run([sys.executable, str(helper), str(config)], text=True,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    result = subprocess.run([sys.executable, str(helper), '--patches', patches.hexdigest(), str(config)],
+                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if result.returncode:
         bb.fatal('Native driver kernel config identity failed:\n%s' % result.stdout)
     bb.note('Native driver kernel config identity: %s' % result.stdout.strip())

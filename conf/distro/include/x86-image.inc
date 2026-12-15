@@ -1,5 +1,7 @@
 # Generic x86_64 PC image configuration.
 
+inherit wendyos-links-check
+
 # A/B rootfs sizing: image == slot == .wendy payload, pinned to one constant
 # (WENDYOS_ROOTFS_SIZE_KB:x86-wendyos) via floor==ceiling, so an OTA image can
 # never outgrow its fixed on-device slot. The matching --fixed-size rootfsA/
@@ -17,17 +19,16 @@ require conf/distro/include/wendyos-rootfs-size.inc
 #   - Fixed-size pin: shipping dnf makes oe-core's rootfs_rpm add 100 MiB to
 #     IMAGE_ROOTFS_EXTRA_SPACE, which breaks the floor==ceiling A/B slot sizing
 #     (the ext4 must equal the fixed slot exactly). Off => EXTRA_SPACE = 0.
-# sshd stays on — x86 is a dev/PC-class target and ssh is useful for bring-up.
 WENDYOS_ENABLE_PACKAGE_MANAGEMENT:x86-wendyos ?= "0"
-WENDYOS_SSHD:x86-wendyos ?= "1"
 
 # Useful on commodity PCs and harmless on machines without a given bus/device.
 # packagegroup-wendyos-x86 (meta-x86-extensions) carries the NUC network/BT/GPU
 # kernel-module coverage as RRECOMMENDS.
 #
-# kernel-image puts /boot/${KERNEL_IMAGETYPE} (bzImage) INSIDE the rootfs so GRUB
-# can load the kernel from the selected A/B slot's own /boot (grubAB.cfg), keeping
-# each slot self-contained. The ESP carries only GRUB + grubenv
+# kernel-image puts the link /boot/${KERNEL_IMAGETYPE} (bzImage) INSIDE the rootfs,
+# and install_bundled_kernel in wendyos-image.bb adds the kernel file it points
+# to, so GRUB can load the kernel from the selected A/B slot's own /boot
+# (grubAB.cfg), keeping each slot self-contained. The ESP carries only GRUB + grubenv
 # (install-kernel-into-boot-dir=false in the wks), never the kernel.
 # grub-editenv edits the A/B grubenv (EFI/BOOT/grubenv) from Linux — the analog of
 # fw_setenv on RPi. Needed to flip the slot manually in Phase 1, and by the
@@ -43,8 +44,8 @@ IMAGE_INSTALL:append = " \
 
 # A/B wic build: GPT + ext4 label tooling, and DO NOT let wic write an fstab. The
 # stock wic fstab update would bake a single "/" entry, wrong on the other slot;
-# the A/B fstab (x86-wendy-fstab, no "/" entry, LABEL mounts plus the
-# /dev/wendyos/data alias) is installed by base-files instead. Mirrors
+# the A/B fstab (x86-wendy-fstab, no "/" entry, mounts through the
+# /dev/wendyos links) is installed by base-files instead. Mirrors
 # rpi-image.inc.
 WIC_CREATE_EXTRA_ARGS ?= "--no-fstab-update"
 do_image_wic[depends] += " \

@@ -2,7 +2,7 @@ FILESEXTRAPATHS:prepend := "${THISDIR}/${PN}:"
 
 # oe-core ships hostap 2.12, the first release with full IEEE 802.11 NAN
 # (Wi-Fi Aware) support. We add its post-release fix queue (three PASN/RADIUS
-# backports, plus local NAN lifecycle, parent-radio and NDC fixes) and turn on
+# backports and local NAN fixes) and turn on
 # the NAN build options below.
 SRC_URI += " \
     file://0001-PASN-Explicitly-check-Authentication-frame-length.patch \
@@ -11,6 +11,15 @@ SRC_URI += " \
     file://0004-NAN-local-lifecycle-cleanup.patch \
     file://0005-control-interface-parent-radio.patch \
     file://0006-NAN-accept-unselected-NDC-in-Request.patch \
+    file://0007-NAN-retry-unacknowledged-open-NDP-tx.patch \
+    file://0008-NAN-refresh-idle-peer-availability-after-restart.patch \
+    file://0009-NAN-retry-unacknowledged-open-Request.patch \
+    file://0010-NAN-accept-wrapped-unaligned-schedule-sequences.patch \
+    file://0011-NAN-advertise-configured-discovery-windows.patch \
+    file://0012-NAN-retry-open-setup-in-discovery-windows.patch \
+    file://0013-NAN-handle-crossed-open-requests.patch \
+    file://0014-NAN-drop-frames-without-a-transmitter.patch \
+    file://0015-NAN-skip-unchanged-schedule.patch \
     file://wendyos-nan \
     file://wendyos-nan-control.conf \
     "

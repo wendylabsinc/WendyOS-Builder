@@ -1,0 +1,59 @@
+Subject: [PATCH] NAN: drop frames without a transmitter address
+
+Some NAN Action frames arrive with an all-zero transmitter address. They
+identify no peer, so drop them before they can create or update one, and
+check the frame length before reading its subtype. The module suite
+feeds a zero-source copy of every frame first.
+
+Upstream-Status: Pending
+---
+diff --git a/src/nan/nan.c b/src/nan/nan.c
+index 96f69c8..81118c2 100644
+--- a/src/nan/nan.c
++++ b/src/nan/nan.c
+@@ -2450,7 +2450,12 @@ int nan_action_rx(struct nan_data *nan, const struct ieee80211_mgmt *mgmt,
+ 	enum nan_subtype resp_oui = NAN_SUBTYPE_INVALID;
+ 	int ret;
+ 
+-	if (!nan_ndp_supported(nan))
++	if (len < IEEE80211_MIN_ACTION_LEN(naf) || !nan_ndp_supported(nan))
++		return -1;
++
++	/* A zero transmitter address identifies no peer. Drop the frame before
++	 * it can create or update one. */
++	if (is_zero_ether_addr(mgmt->sa))
+ 		return -1;
+ 
+ 	nan_action_substitute_src(nan, mgmt, len);
+diff --git a/src/nan/nan_module_tests.c b/src/nan/nan_module_tests.c
+index 95bc1ae..f75ab09 100644
+--- a/src/nan/nan_module_tests.c
++++ b/src/nan/nan_module_tests.c
+@@ -734,6 +734,27 @@ static int nan_test_send_naf_cb_action(struct nan_device *dev, void *ctx)
+ 	wpa_hexdump(MSG_DEBUG, "NAN Test: NAF:", wpabuf_head(data),
+ 		    wpabuf_len(data));
+ 
++	/* A copy without a transmitter address must be dropped before it can
++	 * create a peer or change a setup. */
++	{
++		struct wpabuf *copy = wpabuf_dup(data);
++		struct ieee80211_mgmt *mgmt;
++
++		if (!copy) {
++			wpabuf_free(data);
++			return -1;
++		}
++		mgmt = wpabuf_mhead(copy);
++		os_memset(mgmt->sa, 0, ETH_ALEN);
++		ret = nan_action_rx(dev->nan, mgmt, wpabuf_len(copy));
++		if (ret >= 0 || nan_get_peer(dev->nan, mgmt->sa)) {
++			wpa_printf(MSG_ERROR, "NAN test: zero-address NAF accepted");
++			wpabuf_free(copy);
++			wpabuf_free(data);
++			return -1;
++		}
++		wpabuf_free(copy);
++	}
+ 	ret = nan_action_rx(dev->nan, wpabuf_head(data), wpabuf_len(data));
+ 	wpabuf_free(data);
+ 	/* With lost ACKs, the peer rightly rejects the copies it already has.

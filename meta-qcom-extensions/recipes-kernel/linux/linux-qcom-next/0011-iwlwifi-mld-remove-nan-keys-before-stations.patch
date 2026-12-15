@@ -1,0 +1,65 @@
+From 1fd7d929549476c6190b9a0d0a7057fd33a4277a Mon Sep 17 00:00:00 2001
+From: Ayala Beker <ayala.beker@intel.com>
+Date: Mon, 21 Sep 2026 23:41:25 +0300
+Subject: [PATCH] wifi: iwlwifi: mld: remove NAN keys before removing internal
+ stations
+
+FW expects all keys to be removed before removing a station.
+On NAN teardown, iwl_mld_stop_nan() removed the NAN
+internal stations while their IGTK/BIGTK were still in FW.
+mac80211 frees NAN keys only after drv_stop_nan() returns, so
+they are available while NAN is still up.
+
+Remove the NAN group keys before deleting the NAN internal stations.
+
+Signed-off-by: Ayala Beker <ayala.beker@intel.com>
+Reviewed-by: Emmanuel Grumbach <emmanuel.grumbach@intel.com>
+Link: https://patch.msgid.link/20260921233731.6d541e506ee4.Idaed08b15314b26abb4dc9f4a8a41e61a021597e@changeid
+Signed-off-by: Miri Korenblit <miriam.rachel.korenblit@intel.com>
+Upstream-Status: Backport [https://github.com/torvalds/linux/commit/1fd7d929549476c6190b9a0d0a7057fd33a4277a]
+---
+ drivers/net/wireless/intel/iwlwifi/mld/nan.c | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/drivers/net/wireless/intel/iwlwifi/mld/nan.c b/drivers/net/wireless/intel/iwlwifi/mld/nan.c
+index 8853fcb2b4ecdf..10df33a238d1ab 100644
+--- a/drivers/net/wireless/intel/iwlwifi/mld/nan.c
++++ b/drivers/net/wireless/intel/iwlwifi/mld/nan.c
+@@ -5,6 +5,7 @@
+ 
+ #include "mld.h"
+ #include "iface.h"
++#include "key.h"
+ #include "link.h"
+ #include "mlo.h"
+ #include "tlc.h"
+@@ -107,6 +108,20 @@ static void iwl_mld_nan_flush(struct iwl_mld *mld, struct ieee80211_vif *vif)
+ 	iwl_mld_flush_link_sta_txqs(mld, sta->sta_id);
+ }
+ 
++static void iwl_mld_remove_nan_keys_iter(struct ieee80211_hw *hw,
++					 struct ieee80211_vif *vif,
++					 struct ieee80211_sta *sta,
++					 struct ieee80211_key_conf *key,
++					 void *data)
++{
++	struct iwl_mld *mld = data;
++
++	if (sta || key->hw_key_idx == STA_KEY_IDX_INVALID)
++		return;
++
++	iwl_mld_remove_key(mld, vif, NULL, key);
++}
++
+ static void iwl_mld_nan_remove_stations(struct iwl_mld *mld,
+ 					struct ieee80211_vif *vif)
+ {
+@@ -296,6 +311,8 @@ int iwl_mld_stop_nan(struct ieee80211_hw *hw,
+ 	if (ret)
+ 		IWL_ERR(mld, "NAN: Failed to stop NAN. ret=%d\n", ret);
+ 
++	ieee80211_iter_keys(mld->hw, vif, iwl_mld_remove_nan_keys_iter, mld);
++
+ 	/* assume that higher layer guarantees that no additional frames are
+ 	 * added before calling this callback
+ 	 */

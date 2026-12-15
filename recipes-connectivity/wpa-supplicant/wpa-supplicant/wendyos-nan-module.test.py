@@ -57,8 +57,13 @@ def run(binary, log):
                     process.kill()
                     process.wait()
 
-    if "NAN unselected NDC Request regression: PASS" not in log.read_text():
-        raise RuntimeError("Android NDC regression did not run; check patches and build flags")
+    output = log.read_text()
+    for marker in (
+        "NAN unselected NDC Request regression: PASS",
+        "NAN restarted peer availability regression: PASS",
+    ):
+        if marker not in output:
+            raise RuntimeError(f"Missing test marker {marker!r}; check patches and build flags")
 
 
 def main():
@@ -70,7 +75,7 @@ def main():
         run(args.binary.resolve(), args.log)
     except (OSError, RuntimeError) as error:
         parser.exit(1, f"FAIL: {error}; log: {args.log}\n")
-    print(f"PASS: Android NDC regression and full module suite; log: {args.log}")
+    print(f"PASS: NAN regressions and full module suite; log: {args.log}")
 
 
 if __name__ == "__main__":

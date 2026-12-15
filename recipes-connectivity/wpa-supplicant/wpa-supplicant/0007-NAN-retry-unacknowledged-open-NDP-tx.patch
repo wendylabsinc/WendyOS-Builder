@@ -1,0 +1,320 @@
+From: Wendy Labs <engineering@wendy.dev>
+Subject: [PATCH] NAN: retry unacknowledged open NDP Response and Confirm
+
+Upstream-Status: Pending
+
+On IQ9 the driver reported an open NDP Response as unacknowledged. The
+supplicant still entered RES_SENT and timed out waiting for a Confirm
+the other peer could not send.
+
+Resend an unacknowledged open Response or Confirm once while its setup
+is still current. If the resend is also unacknowledged, treat the frame
+as sent, as before: a lost ACK does not mean the peer missed it, and no
+later frame would advance the setup. Test lost frames and frames that
+arrive while their ACK is lost.
+
+diff --git a/src/nan/nan.c b/src/nan/nan.c
+index 15ce345..bc641c5 100644
+--- a/src/nan/nan.c
++++ b/src/nan/nan.c
+@@ -2504,6 +2504,50 @@ static struct nan_peer *nan_tx_status_get_peer(struct nan_data *nan,
+ }
+ 
+ 
++/* Returns false when a Response or Confirm is out of retries. The peer may
++ * still have it, and no later frame would advance the setup. */
++static bool nan_retry_open_ndp_tx(struct nan_data *nan, struct nan_peer *peer,
++				  const struct ieee80211_mgmt *mgmt,
++				  size_t len, enum nan_subtype subtype)
++{
++	struct nan_ndp_setup *setup = &peer->ndp_setup;
++	const struct ieee80211_ndp *attr;
++	struct nan_msg msg;
++	size_t attr_len;
++	bool matches;
++
++	if (nan_parse_naf(nan, mgmt, len, &msg))
++		return true;
++
++	if (msg.attrs.ndpe_len) {
++		attr = (const struct ieee80211_ndp *) msg.attrs.ndpe;
++		attr_len = msg.attrs.ndpe_len;
++	} else {
++		attr = (const struct ieee80211_ndp *) msg.attrs.ndp;
++		attr_len = msg.attrs.ndp_len;
++	}
++	/* A late TX status can belong to an earlier setup with this peer. */
++	matches = attr && attr_len >= sizeof(*attr) &&
++		attr->ndp_id == setup->ndp->ndp_id &&
++		attr->dialog_token == setup->dialog_token &&
++		ether_addr_equal(attr->initiator_ndi, setup->ndp->init_ndi);
++	nan_attrs_clear(nan, &msg.attrs);
++	if (!matches)
++		return true;
++
++	if (setup->retried_open_tx)
++		return false;
++
++	setup->retried_open_tx = true;
++	wpa_printf(MSG_DEBUG, "NAN: Retrying unacknowledged NDP frame %u to "
++		   MACSTR, subtype, MAC2STR(peer->nmi_addr));
++	if (!nan_action_send(nan, peer, subtype))
++		eloop_replenish_timeout(NAN_NDP_SETUP_TIMEOUT_SHORT, 0,
++					nan_peer_state_timeout, nan, peer);
++	return true;
++}
++
++
+ /*
+  * nan_tx_status - Notification of the result of a transmitted NAN Action frame
+  * @nan: NAN module context from nan_init()
+@@ -2535,6 +2579,17 @@ int nan_tx_status(struct nan_data *nan, const u8 *dst, const u8 *data,
+ 
+ 	subtype = mgmt->u.action.u.naf.subtype;
+ 
++	/* Resend an unacknowledged open Response or Confirm once before
++	 * treating it as sent. */
++	if (!acked && peer->ndp_setup.ndp && !peer->ndp_setup.sec.present &&
++	    peer->ndp_setup.status != NAN_NDP_STATUS_REJECTED &&
++	    ((subtype == NAN_SUBTYPE_DATA_PATH_RESPONSE &&
++	      peer->ndp_setup.state == NAN_NDP_STATE_REQ_RECV) ||
++	     (subtype == NAN_SUBTYPE_DATA_PATH_CONFIRM &&
++	      peer->ndp_setup.state == NAN_NDP_STATE_RES_RECV)) &&
++	    nan_retry_open_ndp_tx(nan, peer, mgmt, data_len, subtype))
++		return 0;
++
+ 	ret = nan_ndp_naf_sent(nan, peer, subtype);
+ 	ret |= nan_ndl_naf_sent(nan, peer, subtype);
+ 
+diff --git a/src/nan/nan_i.h b/src/nan/nan_i.h
+index 68d73ab..3cde9fa 100644
+--- a/src/nan/nan_i.h
++++ b/src/nan/nan_i.h
+@@ -189,6 +189,7 @@ struct nan_ndp_setup {
+ 	u8 dialog_token;
+ 	u8 publish_inst_id;
+ 	bool conf_req;
++	bool retried_open_tx;
+ 	enum nan_reason reason;
+ 	u8 *ssi;
+ 	u16 ssi_len;
+diff --git a/src/nan/nan_module_test_cases.c b/src/nan/nan_module_test_cases.c
+index 943fb82..92140c0 100644
+--- a/src/nan/nan_module_test_cases.c
++++ b/src/nan/nan_module_test_cases.c
+@@ -787,6 +787,81 @@ static struct nan_test_case three_ndps_deacreasing_security = {
+ };
+ 
+ 
++static struct nan_test_case open_ndp_lost_frames = {
++	.name = "Open NDP after a lost Response and Confirm",
++	.lose_response = 1,
++	.lose_confirm = 1,
++	.pub_conf = {
++		.schedule_cb = nan_test_schedule_cb_all_ndc,
++		.get_chans_cb = nan_test_get_chans_default,
++		.n_ndps = 1,
++		.ndp_confs = {
++			{
++				.accept_request = 1,
++				.term_once_connected = 1,
++				.expected_result =
++					NAN_TEST_NDP_NOTIFY_CONNECTED,
++			},
++		},
++		.pot_avail = {
++			0x12, 0x0a, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00,
++			0xba, 0x02, 0x20, 0x02, 0x04
++		},
++		.pot_avail_len = 13,
++	},
++	.sub_conf = {
++		.schedule_cb = nan_test_schedule_cb_all_no_ndc,
++		.get_chans_cb = nan_test_get_chans_default_24g,
++		.n_ndps = 1,
++		.ndp_confs = {
++			{
++				.accept_request = 1,
++				.term_once_connected = 0,
++				.expected_result =
++					NAN_TEST_NDP_NOTIFY_CONNECTED,
++			},
++		},
++	}
++};
++
++static struct nan_test_case confirm_ack_lost = {
++	.name = "Open NDP when every Confirm arrives but its ACK is lost",
++	.lose_confirm = 2,
++	.deliver_lost = true,
++	.pub_conf = {
++		.schedule_cb = nan_test_schedule_cb_all_ndc,
++		.get_chans_cb = nan_test_get_chans_default,
++		.n_ndps = 1,
++		.ndp_confs = {
++			{
++				.accept_request = 1,
++				.term_once_connected = 0,
++				.expected_result =
++					NAN_TEST_NDP_NOTIFY_CONNECTED,
++			},
++		},
++		.pot_avail = {
++			0x12, 0x0a, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00,
++			0xba, 0x02, 0x20, 0x02, 0x04
++		},
++		.pot_avail_len = 13,
++	},
++	.sub_conf = {
++		.schedule_cb = nan_test_schedule_cb_all_no_ndc,
++		.get_chans_cb = nan_test_get_chans_default,
++		.n_ndps = 1,
++		.ndp_confs = {
++			{
++				.accept_request = 1,
++				.term_once_connected = 1,
++				.expected_result =
++					NAN_TEST_NDP_NOTIFY_CONNECTED,
++			},
++		},
++	}
++};
++
++
+ static const struct nan_test_case *g_nan_test_cases[] = {
+ 	&three_way_ndp_two_way_ndl_chan_149,
+ 	&three_way_ndp_two_way_ndl_diff_period,
+@@ -801,6 +876,8 @@ static const struct nan_test_case *g_nan_test_cases[] = {
+ 	&three_ndps_no_security_middle_one_rejected,
+ 	&three_ndps_increasing_security,
+ 	&three_ndps_deacreasing_security,
++	&open_ndp_lost_frames,
++	&confirm_ack_lost,
+ 	NULL
+ };
+ 
+diff --git a/src/nan/nan_module_tests.c b/src/nan/nan_module_tests.c
+index 5b3c3f3..3aa451a 100644
+--- a/src/nan/nan_module_tests.c
++++ b/src/nan/nan_module_tests.c
+@@ -90,6 +90,11 @@ struct nan_test_global {
+ 	struct dl_list devs;
+ 	struct dl_list actions;
+ 	struct wpabuf *elems;
++	u8 lose_response;
++	u8 lose_confirm;
++	bool deliver_lost;
++	unsigned int connects;
++	unsigned int disconnects;
+ };
+ 
+ #define DEV_NOT_INIT_ERR(_dev)                                        \
+@@ -627,6 +632,7 @@ static int nan_test_ndp_connected_cb(void *ctx,
+ 			    0, params->ssi, params->ssi_len, NAN_CS_NONE, NULL);
+ 
+ 	dev->connected_notify_received = true;
++	dev->global->connects++;
+ 
+ 	return 0;
+ }
+@@ -666,6 +672,7 @@ static void nan_test_ndp_disconnected_cb(void *ctx, struct nan_ndp_id *ndp_id,
+ 			    ndp_id, 0, NULL, 0, NAN_CS_NONE, NULL);
+ 
+ 	dev->disconnected_notify_received = true;
++	dev->global->disconnects++;
+ }
+ 
+ 
+@@ -687,6 +694,10 @@ static int nan_test_send_naf_cb_action(struct nan_device *dev, void *ctx)
+ 
+ 	ret = nan_action_rx(dev->nan, wpabuf_head(data), wpabuf_len(data));
+ 	wpabuf_free(data);
++	/* With lost ACKs, the peer rightly rejects the copies it already has.
++	 * Those cases check the final state instead. */
++	if (dev->global->deliver_lost)
++		return 0;
+ 	return ret;
+ }
+ 
+@@ -733,6 +744,7 @@ static int nan_test_send_naf_cb(void *ctx, const u8 *dst, const u8 *src,
+ 	struct nan_device *dev = ctx;
+ 	struct nan_device *curd;
+ 	struct ieee80211_hdr *hdr;
++	const struct ieee80211_mgmt *mgmt;
+ 	struct wpabuf *data = NULL;
+ 	struct nan_test_tx_status_action *tx_status = NULL;
+ 	struct nan_test_action *dev_action, *cur_action;
+@@ -798,12 +810,26 @@ static int nan_test_send_naf_cb(void *ctx, const u8 *dst, const u8 *src,
+ 
+ 	os_memcpy(tx_status->dst, dst, ETH_ALEN);
+ 	tx_status->acked = 1;
++	mgmt = wpabuf_head(data);
++	if (mgmt->u.action.u.naf.subtype ==
++		   NAN_SUBTYPE_DATA_PATH_RESPONSE && dev->global->lose_response) {
++		dev->global->lose_response--;
++		tx_status->acked = 0;
++	} else if (mgmt->u.action.u.naf.subtype ==
++		   NAN_SUBTYPE_DATA_PATH_CONFIRM && dev->global->lose_confirm) {
++		dev->global->lose_confirm--;
++		tx_status->acked = 0;
++	}
+ 
+ 	/* First send the TX status */
+ 	dev_action = nan_test_add_action(dev->global, dev,
+ 					 nan_test_tx_status_action, tx_status);
+ 	if (!dev_action)
+ 		goto fail;
++	if (!tx_status->acked && !dev->global->deliver_lost) {
++		wpabuf_free(data);
++		return 0;
++	}
+ 
+ 	/* And then deliver the frame */
+ 	cur_action = nan_test_add_action(curd->global, curd,
+@@ -1219,6 +1245,9 @@ static int nan_test_run(void)
+ 			   curr_tc->name);
+ 
+ 		nan_test_global_init(&global);
++		global.lose_response = curr_tc->lose_response;
++		global.lose_confirm = curr_tc->lose_confirm;
++		global.deliver_lost = curr_tc->deliver_lost;
+ 		sub = nan_test_ndp_setup(&global,
+ 					 &curr_tc->pub_conf,
+ 					 &curr_tc->sub_conf);
+@@ -1250,6 +1279,14 @@ static int nan_test_run(void)
+ 			}
+ 		}
+ 
++		/* Copies must not tear down or re-create the data path */
++		if (curr_tc->deliver_lost)
++			failed |= global.connects != 2 ||
++				global.disconnects !=
++				(curr_tc->sub_conf.ndp_confs[0].term_once_connected ||
++				 curr_tc->pub_conf.ndp_confs[0].term_once_connected ?
++				 2 : 0);
++		failed |= global.lose_response || global.lose_confirm;
+ 		wpa_printf(MSG_INFO,
+ 			   "\n======> NAN TEST CASE: %s: Done. Result=%s <======\n",
+ 			   curr_tc->name, failed ? "FAILED" : "SUCCESS");
+diff --git a/src/nan/nan_module_tests.h b/src/nan/nan_module_tests.h
+index dd6fa4b..c4c23a0 100644
+--- a/src/nan/nan_module_tests.h
++++ b/src/nan/nan_module_tests.h
+@@ -125,11 +125,17 @@ struct nan_device {
+  * @name: Test name
+  * @pub_conf: Publisher test configuration
+  * @sub_conf: Subscriber test configuration
++ * @lose_response: Report this many Responses as unacknowledged
++ * @lose_confirm: Report this many Confirms as unacknowledged
++ * @deliver_lost: Deliver the unacknowledged frames anyway (lost ACK)
+  */
+ struct nan_test_case {
+ 	const char *name;
+ 	struct nan_test_dev_conf pub_conf;
+ 	struct nan_test_dev_conf sub_conf;
++	u8 lose_response;
++	u8 lose_confirm;
++	bool deliver_lost;
+ };
+ 
+ const struct nan_test_case * nan_test_case_get_next(void);

@@ -11,6 +11,7 @@ RDEPENDS:${PN} = " \
     packagegroup-core-boot \
     bash \
     coreutils \
+    findutils \
     libstdc++ \
     file \
     util-linux \
@@ -42,10 +43,17 @@ RDEPENDS:${PN} = " \
 # OTA stack provides. Gated on WENDYOS_OTA != "none" (set in wendyos.conf):
 # with no OTA stack there is no /data partition and these
 # services would fail at boot.
-RDEPENDS:${PN}:append = " \
-    ${@'' if (d.getVar('WENDYOS_OTA') or 'none') == 'none' else \
-        'wendyos-user-data-setup systemd-mount-containerd systemd-mount-wendy systemd-mount-timesync swapfile-setup wendyos-etc-binds'} \
+DATA_PART_PKGS = " \
+    wendyos-user-data-setup \
+    systemd-mount-containerd \
+    systemd-mount-wendy \
+    systemd-mount-timesync \
+    swapfile-setup \
+    wendyos-etc-binds \
+    etc-overlay \
+    avahi-wendyos-services \
     "
+RDEPENDS:${PN}:append = " ${@'' if (d.getVar('WENDYOS_OTA') or 'none') == 'none' else d.getVar('DATA_PART_PKGS')}"
 
 # The /config FAT32 -> ext4 conversion service. Gated on WENDYOS_CONFIG_EXT4
 # (set in wendyos.conf), and also on WENDYOS_DATA_PART: the conversion stages a

@@ -5,8 +5,9 @@ DefaultDependencies=no
 Conflicts=shutdown.target
 After=local-fs.target data.mount
 
-# A /data encryption conversion leaves the device identity on /config, and this
-# unit is what puts it back, so /config has to be mounted first.
+# A /data encryption conversion that rolls back or is cut short leaves the
+# device identity sealed on /config, and this unit is what puts it back, so
+# /config has to be mounted first.
 # After=local-fs.target does not give us that: /config carries nofail on every
 # board, systemd-fstab-generator writes no Before=local-fs.target for a nofail
 # mount (fstab-generator.c, the target ordering is skipped when MOUNT_NOFAIL is

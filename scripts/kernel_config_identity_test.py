@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -85,18 +85,63 @@ class ConfigIdentityTests(unittest.TestCase):
                     identity.update(self.config)
                 self.assertEqual(self.config.read_text(), text)
 
-    def test_real_bitbake_postfunc_updates_the_resolved_build_config(self):
+    def run_postfunc(self, patches):
+        """Run the recipe's postfunc on CONFIG with these applied patches."""
         shutil.copy2(HELPER, self.root / HELPER.name)
+        self.config.write_text(CONFIG)
         include = (ROOT / 'recipes-kernel/linux/driver-extensions.inc').read_text()
         body = include.split('python wendyos_set_kernel_config_identity() {\n', 1)[1].split('\n}', 1)[0]
 
         def fatal(message):
             raise ValueError(message)
 
+        oe = ModuleType('oe')
+        oe.patch = ModuleType('oe.patch')
+        oe.patch.src_patches = lambda d: ['file://%s;patchname=%s' % (path, path.name) for path in patches]
+        fetch = SimpleNamespace(decodeurl=lambda url: ('file', '', url[len('file://'):].split(';')[0], '', '', {}))
         values = {'B': str(self.root), 'UNPACKDIR': str(self.root)}
-        exec(textwrap.dedent(body), {'d': SimpleNamespace(getVar=values.get),
-                                    'bb': SimpleNamespace(fatal=fatal, note=lambda message: None)})
-        self.assertRegex(self.config.read_text(), r'CONFIG_LOCALVERSION="-wendyos-cfg[0-9a-f]{16}"')
+        saved = {name: sys.modules.get(name) for name in ('oe', 'oe.patch')}
+        sys.modules.update({'oe': oe, 'oe.patch': oe.patch})
+        try:
+            exec(textwrap.dedent(body), {'d': SimpleNamespace(getVar=values.get),
+                                        'bb': SimpleNamespace(fatal=fatal, note=lambda message: None, fetch=fetch)})
+        finally:
+            for name, module in saved.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
+        text = self.config.read_text()
+        self.assertRegex(text, r'CONFIG_LOCALVERSION="-wendyos-cfg[0-9a-f]{16}"')
+        return text.split('CONFIG_LOCALVERSION="', 1)[1].split('"', 1)[0]
+
+    def test_real_bitbake_postfunc_updates_the_resolved_build_config(self):
+        self.run_postfunc([])
+
+    def test_edited_patch_changes_the_release_with_the_same_patch_count(self):
+        first = self.root / '0001-fix.patch'
+        second = self.root / '0002-fix.patch'
+        first.write_text('--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n')
+        second.write_text('--- a/y\n+++ b/y\n@@ -1 +1 @@\n-c\n+d\n')
+        original = self.run_postfunc([first, second])
+        self.assertEqual(original, self.run_postfunc([first, second]))
+        second.write_text('--- a/y\n+++ b/y\n@@ -1 +1 @@\n-c\n+e\n')
+        self.assertNotEqual(original, self.run_postfunc([first, second]))
+        second.write_text('--- a/y\n+++ b/y\n@@ -1 +1 @@\n-c\n+d\n')
+        self.assertEqual(original, self.run_postfunc([first, second]))
+        self.assertNotEqual(original, self.run_postfunc([second, first]))
+
+    def test_patch_digest_is_validated_and_hashed(self):
+        plain = identity.update(self.config)
+        self.config.write_text(CONFIG)
+        hashed = identity.update(self.config, 'a' * 64)
+        self.assertNotEqual(plain, hashed)
+        self.config.write_text(CONFIG)
+        self.assertNotEqual(hashed, identity.update(self.config, 'b' * 64))
+        self.config.write_text(CONFIG)
+        with self.assertRaises(ValueError):
+            identity.update(self.config, 'not-a-digest')
+        self.assertEqual(self.config.read_text(), CONFIG)
 
     def test_cli_reports_missing_config(self):
         result = subprocess.run([sys.executable, str(HELPER), str(self.root / 'missing')],

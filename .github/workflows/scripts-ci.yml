@@ -20,6 +20,8 @@ on:
       - 'meta-qcom-extensions/recipes-core/images/wendyos-esp-image.bb'
       - 'scripts/resolve-artifacts*'
       - 'scripts/resolve-agent-release*'
+      - 'scripts/release-version*'
+      - 'scripts/release-shipped*'
       - 'scripts/codesign*'
       - 'scripts/make-t234-flashpack.sh'
       - 'scripts/t234_flashpack_manifest*'
@@ -37,6 +39,7 @@ on:
       - 'conf/machine/include/jetson-*.inc'
       - 'meta-tegra-extensions/recipes-core/initrdscripts/tegra-minimal-init_%.bbappend'
       - 'meta-tegra-extensions/recipes-core/initrdscripts/tegra-minimal-init/**'
+      - 'scripts/upstream-repos.env'
       - 'scripts/check_game_controller_support*'
       - 'meta-qcom-extensions/recipes-kernel/linux/**'
       - 'meta-arduino-extensions/recipes-kernel/linux/**'
@@ -109,6 +112,7 @@ on:
       - 'recipes-core/wendyos-identity/wendyos-identity_1.0.bb'
       - 'recipes-core/gadget-setup/files/*'
       - 'scripts/device_type_test.py'
+      - 'scripts/config_backup_restore_test.py'
       - 'recipes-connectivity/avahi/files/*.sh'
       - 'recipes-connectivity/networkmanager/**'
       - 'recipes-connectivity/wpa-supplicant/**'
@@ -121,9 +125,25 @@ on:
       - 'meta-arduino-extensions/recipes-connectivity/arduino-router/files/*'
       - 'tests/uno-q-mcu/**'
       - 'scripts/root_disk_boot_link_test.py'
+      - 'scripts/rootwait_test.py'
+      - 'recipes-core/initrdscripts/initramfs-module-rootwait_1.0.bb'
+      - 'recipes-core/initrdscripts/initramfs-module-rootwait/**'
       - 'scripts/uart_login_gate_test.py'
       - 'recipes-core/base-files/files/rpi-wendy*-fstab'
+      - 'recipes-core/base-files/files/x86-wendy-fstab'
+      - 'recipes-core/base-files/files/vm-wendy-fstab'
       - 'meta-rpi-extensions/recipes-core/images/wendyos-image.bbappend'
+      - 'conf/distro/include/x86-image.inc'
+      - 'classes/wendyos-links-check.bbclass'
+      - 'scripts/boot_ab_script_test.py'
+      - 'recipes-bsp/wendyos-boot-ab/**'
+      - 'meta-rpi-extensions/recipes-bsp/rpi-u-boot-scr/**'
+      - 'meta-rpi-extensions/recipes-bsp/wendyos-fw-env/files/*'
+      - 'meta-rpi-extensions/files/wic/rpi-wendy-ab.wks'
+      - 'meta-rockchip-extensions/files/wic/*'
+      - 'meta-rockchip-extensions/recipes-bsp/**'
+      - 'conf/machine/include/rockchip-common-wendyos.inc'
+      - 'conf/distro/include/rockchip-image.inc'
       # No *.sh filter: data-recovery-key is a command and carries no extension.
       - 'recipes-support/data-device/files/*'
       - 'recipes-support/data-crypt/files/*'
@@ -131,6 +151,9 @@ on:
       - 'recipes-core/wendyos-etc-binds/files/*'
       - 'meta-qcom-extensions/files/grub/*'
       - 'meta-qcom-extensions/recipes-bsp/grub/*'
+      - 'meta-x86-extensions/files/wic/grubAB.cfg'
+      - 'meta-rpi-extensions/recipes-bsp/u-boot/**'
+      - 'scripts/bootloader_prompt_lock_test.py'
       - 'meta-qcom-extensions/recipes-bsp/partition/files/*'
       - 'meta-arduino-extensions/recipes-bsp/partition/files/*'
       - 'meta-qcom-extensions/recipes-core/wendyos-config-setup/files/*'
@@ -158,6 +181,8 @@ on:
       - 'meta-qcom-extensions/recipes-core/images/wendyos-esp-image.bb'
       - 'scripts/resolve-artifacts*'
       - 'scripts/resolve-agent-release*'
+      - 'scripts/release-version*'
+      - 'scripts/release-shipped*'
       - 'scripts/codesign*'
       - 'scripts/make-t234-flashpack.sh'
       - 'scripts/t234_flashpack_manifest*'
@@ -175,6 +200,7 @@ on:
       - 'conf/machine/include/jetson-*.inc'
       - 'meta-tegra-extensions/recipes-core/initrdscripts/tegra-minimal-init_%.bbappend'
       - 'meta-tegra-extensions/recipes-core/initrdscripts/tegra-minimal-init/**'
+      - 'scripts/upstream-repos.env'
       - 'scripts/check_game_controller_support*'
       - 'meta-qcom-extensions/recipes-kernel/linux/**'
       - 'meta-arduino-extensions/recipes-kernel/linux/**'
@@ -247,6 +273,7 @@ on:
       - 'recipes-core/wendyos-identity/wendyos-identity_1.0.bb'
       - 'recipes-core/gadget-setup/files/*'
       - 'scripts/device_type_test.py'
+      - 'scripts/config_backup_restore_test.py'
       - 'recipes-connectivity/avahi/files/*.sh'
       - 'recipes-connectivity/networkmanager/**'
       - 'recipes-connectivity/wpa-supplicant/**'
@@ -259,9 +286,25 @@ on:
       - 'meta-arduino-extensions/recipes-connectivity/arduino-router/files/*'
       - 'tests/uno-q-mcu/**'
       - 'scripts/root_disk_boot_link_test.py'
+      - 'scripts/rootwait_test.py'
+      - 'recipes-core/initrdscripts/initramfs-module-rootwait_1.0.bb'
+      - 'recipes-core/initrdscripts/initramfs-module-rootwait/**'
       - 'scripts/uart_login_gate_test.py'
       - 'recipes-core/base-files/files/rpi-wendy*-fstab'
+      - 'recipes-core/base-files/files/x86-wendy-fstab'
+      - 'recipes-core/base-files/files/vm-wendy-fstab'
       - 'meta-rpi-extensions/recipes-core/images/wendyos-image.bbappend'
+      - 'conf/distro/include/x86-image.inc'
+      - 'classes/wendyos-links-check.bbclass'
+      - 'scripts/boot_ab_script_test.py'
+      - 'recipes-bsp/wendyos-boot-ab/**'
+      - 'meta-rpi-extensions/recipes-bsp/rpi-u-boot-scr/**'
+      - 'meta-rpi-extensions/recipes-bsp/wendyos-fw-env/files/*'
+      - 'meta-rpi-extensions/files/wic/rpi-wendy-ab.wks'
+      - 'meta-rockchip-extensions/files/wic/*'
+      - 'meta-rockchip-extensions/recipes-bsp/**'
+      - 'conf/machine/include/rockchip-common-wendyos.inc'
+      - 'conf/distro/include/rockchip-image.inc'
       # No *.sh filter: data-recovery-key is a command and carries no extension.
       - 'recipes-support/data-device/files/*'
       - 'recipes-support/data-crypt/files/*'
@@ -269,6 +312,9 @@ on:
       - 'recipes-core/wendyos-etc-binds/files/*'
       - 'meta-qcom-extensions/files/grub/*'
       - 'meta-qcom-extensions/recipes-bsp/grub/*'
+      - 'meta-x86-extensions/files/wic/grubAB.cfg'
+      - 'meta-rpi-extensions/recipes-bsp/u-boot/**'
+      - 'scripts/bootloader_prompt_lock_test.py'
       - 'meta-qcom-extensions/recipes-bsp/partition/files/*'
       - 'meta-arduino-extensions/recipes-bsp/partition/files/*'
       - 'meta-qcom-extensions/recipes-core/wendyos-config-setup/files/*'
@@ -344,6 +390,8 @@ jobs:
         run: |
           shellcheck scripts/resolve-artifacts.sh scripts/resolve-artifacts.test.sh scripts/make-t234-flashpack.sh
           shellcheck scripts/resolve-agent-release.sh scripts/resolve-agent-release.test.sh
+          shellcheck scripts/release-version.sh scripts/release-version.test.sh
+          shellcheck scripts/release-shipped.sh scripts/release-shipped.test.sh
           shellcheck scripts/codesign.sh scripts/codesign.test.sh
           shellcheck recipes-core/wendyos-agent/files/wendyos-agent-updater.sh \
                      recipes-core/wendyos-agent/files/wendyos-agent-updater.test.sh \
@@ -360,7 +408,8 @@ jobs:
                      recipes-support/data-device/files/wendyos-data.test.sh \
                      recipes-support/data-crypt/files/data-recovery-key \
                      recipes-support/wendyos-config-convert/files/wendyos-config-convert.sh \
-                     recipes-core/wendyos-etc-binds/files/setup-etc-binds.sh
+                     recipes-core/wendyos-etc-binds/files/setup-etc-binds.sh \
+                     recipes-bsp/wendyos-boot-ab/files/boot-ab-render.sh
           shellcheck recipes-core/wendyos-identity/files/wendyos-identity-lib.sh \
                      recipes-core/wendyos-identity/files/update-mdns-uuid.sh \
                      recipes-core/wendyos-identity/files/update-mdns-uuid.test.sh \
@@ -392,6 +441,12 @@ jobs:
       - name: Run agent release resolver tests
         run: bash scripts/resolve-agent-release.test.sh
 
+      - name: Run release version tests
+        run: bash scripts/release-version.test.sh
+
+      - name: Run release shipped tests
+        run: bash scripts/release-shipped.test.sh
+
       - name: Run code-signing client tests
         run: bash scripts/codesign.test.sh
 
@@ -409,6 +464,10 @@ jobs:
 
       - name: Test device type recovery and recipe installation
         run: python3 -m unittest scripts/device_type_test.py
+
+      # /config is a plain partition; the restore unpacks only what this TPM unseals, into a plain /data.
+      - name: Test what the boot-time restore takes from /config
+        run: python3 -m unittest scripts/config_backup_restore_test.py -v
 
       # The mDNS publisher decides what 'wendy device list' shows for every
       # device; a precedence bug there silently reverts an operator's rename on
@@ -440,6 +499,9 @@ jobs:
       # partitions.conf, the grub-efi bbappend and the grubenv connector.
       - name: Run Dragonwing GRUB A/B config checks
         run: bash meta-qcom-extensions/files/grub/grubAB-qcom.test.sh
+
+      - name: Check that no bootloader stops at a usable prompt
+        run: python3 -m unittest scripts/bootloader_prompt_lock_test.py -v
 
       - name: Run Dragonwing NPU stack checks
         run: bash scripts/qcom-npu.test.sh
@@ -476,13 +538,44 @@ jobs:
       - name: Check that UART login off leaves no serial getty
         run: python3 -m unittest scripts/uart_login_gate_test.py -v
 
+      # The boot script runs before userspace and OTA never rewrites it.
+      - name: Check the U-Boot A/B boot scripts
+        run: python3 -m unittest scripts/boot_ab_script_test.py -v
+
+      - name: Fetch pinned meta-tegra
+        run: |
+          . scripts/upstream-repos.env
+          git init -q "$RUNNER_TEMP/meta-tegra"
+          git -C "$RUNNER_TEMP/meta-tegra" fetch -q --depth 1 "$URL_TEGRA" "$SRCREV_TEGRA"
+          git -C "$RUNNER_TEMP/meta-tegra" checkout -q FETCH_HEAD
+
       # The initramfs root lookup runs as PID 1: a mistake there is a unit that never boots.
       - name: Check Jetson initramfs root-disk lookup
+        env:
+          WENDY_META_TEGRA: ${{ runner.temp }}/meta-tegra
         run: |
           sudo apt-get update
           sudo apt-get install -y busybox
           shellcheck -s sh meta-tegra-extensions/recipes-core/initrdscripts/tegra-minimal-init/*.sh
           python3 -m unittest scripts/tegra_minimal_init_test.py -v
+
+      # The test looks for openembedded-core beside this repository, at the pinned commit.
+      - name: Fetch pinned openembedded-core
+        run: |
+          . scripts/upstream-repos.env
+          oecore="$GITHUB_WORKSPACE/../repos/$WENDYOS_LAYER_TREE/openembedded-core"
+          git init -q "$oecore"
+          git -C "$oecore" fetch -q --depth 1 "$URL_OECORE" "$SRCREV_OECORE"
+          git -C "$oecore" checkout -q FETCH_HEAD
+
+      # The root lookup runs as PID 1 on the x86 PC, the VMs, the Raspberry Pi boards and the
+      # Orange Pi 5 Pro: a mistake there is a unit that never boots. The test runs it inside
+      # oe-core's own /init, so a new pin is checked too.
+      - name: Check initramfs root lookup
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y busybox
+          python3 -m unittest scripts/rootwait_test.py -v
 
       # A unit whose TnSpec name the capsule lacks rejects it, and its OTA rolls back.
       - name: Check Orin capsule TnSpec coverage

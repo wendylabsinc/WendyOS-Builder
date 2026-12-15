@@ -76,6 +76,9 @@ CONFIG_DIR=/config
 CONF="${CONFIG_DIR}/data.conf"
 STATUS="${CONFIG_DIR}/data.status"
 MARKER="${CONFIG_DIR}/data.enroll.pending"
+# Written just before the wipe, and only meaningful with the marker: together
+# they say /data may be partly destroyed.
+WIPE_STAMP="${CONFIG_DIR}/data.wipe.started"
 
 # The conversion record lives inside the encrypted volume (C10), so it is
 # protected by the encryption it describes.
@@ -83,30 +86,40 @@ RECORD_MNT=/run/wendyos-data-record
 RECORD_NAME=.encryption
 
 # What the conversion carries across the wipe, as paths RELATIVE to /data.
-# A conversion destroys everything on /data, and these few files are what make
-# the device itself: the uuid and the name the fleet knows it by, the owner's
-# saved network connections, and the agent's cloud enrollment (device private
-# key, certificates, provisioning.json, and the hostname set by `wendy device
+# A conversion destroys everything on /data. The list keeps what makes the
+# device itself: the uuid and the name the fleet knows it by, the owner's saved
+# network connections, and the agent's cloud enrollment (device private key,
+# certificates, provisioning.json, and the hostname set by `wendy device
 # rename`). Without them the device comes back a stranger with no way onto the
 # network. Without the enrollment alone it keeps its uuid and name but is no
-# longer enrolled, and its cloud asset is orphaned.
+# longer enrolled, and its cloud asset is orphaned. The list also keeps every
+# other change made to /etc on the device (below).
 #
-# They go to /config, which survives the wipe, and setup-etc-binds.sh puts them
-# back on the next boot and then drops the archive. Adding an entry is one line
-# here; the restore reads the list out of the archive and needs no change. The
-# list must cover what setup-etc-binds.sh binds from /data: the uuid and name
-# in /etc/wendyos, the NetworkManager connections, and /etc/wendy-agent. A new
-# bind there needs a matching entry here.
+# The conversion writes them into the new volume itself. Across the wipe they
+# wait on /config sealed to the TPM, so a power cut or a rollback cannot lose
+# them; setup-etc-binds.sh restores a sealed copy into a /data that came back
+# plain.
+# Adding an entry is one line here; the restore reads the list out of the
+# archive. The list must cover what setup-etc-binds.sh binds from /data: the
+# uuid and name in /etc/wendyos, the NetworkManager connections, and
+# /etc/wendy-agent. A new bind there needs a matching entry here.
 #
-# The archive on /config is not encrypted. The device key and the Wi-Fi
-# passwords sit there in plain form until the next boot restores and deletes
-# it, and deletion does not overwrite the blocks. That is no worse than before
-# the conversion, when the same files sat in plain form on /data. Accepted.
+# The list must also cover the folder /data/etc-overlay/etc. The /etc overlay
+# keeps every other change made to /etc on the device there: a password set on
+# the device, its SSH host keys, and so on. Only etc-overlay/etc, not the
+# folder around it. systemd keeps the overlay's work folder beside it, in
+# etc-overlay/.systemd-etc-workdir, and the kernel empties that folder at every
+# mount, so it holds nothing worth carrying.
+#
+# Sealed, because /config is plain and writable by anyone holding the disk:
+# the device key and the Wi-Fi passwords must not be readable there. What
+# unseals is still checked (holds_only_identity) before it enters the volume.
 PRESERVE_ITEMS="\
 etc/wendyos/device-uuid \
 etc/wendyos/device-name \
 etc/NetworkManager/system-connections \
-etc/wendy-agent"
+etc/wendy-agent \
+etc-overlay/etc"
 
 # ONE ARCHIVE, not a mirrored copy of the tree, because /config is FAT32 and
 # FAT can hold neither of the two things that matter here. Measured on a Thor:
@@ -123,9 +136,21 @@ etc/wendy-agent"
 # Inside a tar both are just bytes. The only name FAT ever sees is one we
 # choose. The directory around the archive stays, so a second file can join it
 # later without moving anything.
+#
+# The plain archive exists only in /run. /config holds it as a systemd-creds
+# credential; its path and name are shared with setup-etc-binds.sh.
 PRESERVE_DIR="${CONFIG_DIR}/backup"
-PRESERVE_TAR="${PRESERVE_DIR}/configuration.tar"
+PRESERVE_CRED="${PRESERVE_DIR}/identity.cred"
+PRESERVE_CRED_NAME=wendyos-identity
+PRESERVE_TAR=/run/wendyos-identity.tar
 PRESERVE_MNT=/run/wendyos-data-preserve
+
+# The agent's build-delivery upload sessions: short-lived, not identity, and
+# able to outgrow what a credential holds.
+PRESERVE_SKIP=etc/wendy-agent/build-delivery
+
+# systemd-creds' CREDENTIAL_SIZE_MAX: the most plaintext one credential holds.
+CRED_MAX=1048576
 
 # Trailing slack (~4 MiB) tolerated as "fills the disk", the same predicate the
 # two grow programs this one absorbed used.
@@ -493,6 +518,9 @@ disarm_encryption() {
 # may be destroyed. Absent = never destroy. A torn, unreadable or unmounted
 # marker therefore reads as absent, which is the safe side.
 #
+# "Nothing" includes the carried identity: its sealed copy on /config is
+# removed only once a boot has unlocked the finished volume.
+#
 # It is also what keeps data.mount skipped for the whole conversion (C38, via
 # the data.mount.d drop-in), so a marker left behind on a device that is NOT
 # mid-conversion would block /data forever. Every path that ends with /data
@@ -505,6 +533,7 @@ write_marker() {
     # Existence is the entire signal, so a torn write still lands on the safe
     # side and no rename dance is needed. Contents are for a human who finds
     # the file, not for logic.
+    rm -f "$WIPE_STAMP" 2>/dev/null || true
     { echo "# A /data encryption conversion is in progress or was interrupted."
       echo "# Present means the LUKS container on this device is unfinished and"
       echo "# holds nothing, so wendyos-data.sh may erase and retry it."
@@ -519,6 +548,7 @@ clear_marker() {
         announce "WARN: could not remove $MARKER -- /data will stay unmounted until it is gone"
         return 1
     fi
+    rm -f "$WIPE_STAMP" 2>/dev/null || true
 
     sync 2>/dev/null || true
 }
@@ -1196,6 +1226,14 @@ case "$MODE" in
 esac
 
 # --- reading the device --------------------------------------------------
+# Taken before anything clears the marker: a conversion that died during its
+# wipe left /data damaged, so preserve_identity must not trust it over a sealed
+# copy.
+wiped=0
+if marker_present && [ -e "$WIPE_STAMP" ]; then
+    wiped=1
+fi
+
 announce "resolving /data"
 
 if ! config_mounted; then
@@ -1305,6 +1343,10 @@ if [ "$fs_type" = "crypto_LUKS" ]; then
             announce "$MAPPER carries no signature at all: the volume was never finished, making the filesystem"
             mkfs.ext4 -q -L data "$MAPPER" \
                 || finish unlock_failed 1 "$MAPPER has no filesystem and mkfs.ext4 failed"
+        elif [ "$fs_rc" -eq 0 ] && [ -n "$fs_type" ]; then
+            # A finished volume holds the identity its conversion carried, so a
+            # sealed copy still on /config is a leftover or a replay.
+            rm -f "$PRESERVE_CRED" 2>/dev/null || true
         fi
         finish encrypted 0 "/data is encrypted and unlocked on $MAPPER"
     fi
@@ -1380,10 +1422,10 @@ case $config_fs in
 esac
 
 missing=""
-# tar is in the sweep for the same reason as the rest: preserve_identity()
-# needs it, and a missing tar has to report no_support here, before anything is
-# touched, rather than abort a conversion that has already started.
-for tool in cryptsetup systemd-cryptenroll mkfs.ext4 wipefs sfdisk parted partprobe tar; do
+# tar and systemd-creds are in the sweep for the same reason as the rest:
+# preserve_identity() needs them, and a missing one has to report no_support
+# here, before anything is touched, rather than abort a started conversion.
+for tool in cryptsetup systemd-cryptenroll systemd-creds mkfs.ext4 wipefs sfdisk parted partprobe tar; do
     have "$tool" || missing="$missing $tool"
 done
 find_cryptsetup_helper >/dev/null || missing="$missing systemd-cryptsetup"
@@ -1472,7 +1514,7 @@ helper=$(find_cryptsetup_helper)
 abort() {
     _result=$1
     shift
-    rm -f "$BK" 2>/dev/null || true
+    rm -f "$BK" "$PRESERVE_TAR" 2>/dev/null || true
     clear_marker
     # The reason reaches the journal BEFORE prepare_filesystem, never after.
     # prepare_filesystem can end the program itself through `finish
@@ -1502,7 +1544,7 @@ abort_container() {
     # Held in a variable because it is now emitted twice, and the two copies
     # must not drift apart.
     _msg="$* -- rolled back to a plain /data, retrying on the next boot"
-    rm -f "$BK" 2>/dev/null || true
+    rm -f "$BK" "$PRESERVE_TAR" 2>/dev/null || true
     # The marker is cleared ONLY when the container is really gone. If the
     # rollback erase fails the container survives, and it is a container with a
     # usable keyslot and an empty ext4 inside -- past the TPM-seal door it even
@@ -1529,8 +1571,8 @@ abort_container() {
 }
 
 # --- carrying the device identity across the wipe ------------------------
-# Pack $PRESERVE_ITEMS off the raw /data partition into $PRESERVE_TAR on
-# /config, so the next boot can put them back into the empty volume. Called
+# Pack $PRESERVE_ITEMS off the raw /data partition into $PRESERVE_TAR and seal
+# it on /config, for carry_identity to write into the new volume. Called
 # while the partition is still pristine: after the marker, so an interruption
 # here is bracketed like the rest of the conversion, and before the grow, so
 # nothing has moved the partition out from under the filesystem yet.
@@ -1559,8 +1601,26 @@ preserve_identity() {
     [ "$fs_rc" -eq 0 ] || [ "$fs_rc" -eq 2 ] \
         || abort convert_failed "cannot probe $DATA (blkid exit $fs_rc) to carry the device identity across the wipe. /data stays plain"
 
+    # A copy an interrupted attempt sealed has not reached any /data yet, so it
+    # is read first. One this TPM cannot unseal stops the conversion here,
+    # before anything is destroyed: after a wipe it is the only copy.
+    _left=0
+    _left_uuid=""
+    if [ -f "$PRESERVE_CRED" ]; then
+        unseal_identity "$PRESERVE_TAR" \
+            || abort convert_failed "$PRESERVE_CRED does not unseal with this device's TPM, and it may be the only copy of the device identity. Remove it to convert without it. /data stays plain"
+        holds_only_identity "$PRESERVE_TAR" \
+            || abort convert_failed "$PRESERVE_CRED holds more than the device identity, so it is not carried. Remove it to convert without it. /data stays plain"
+        _left=1
+        _left_uuid=$(tar -xOf "$PRESERVE_TAR" etc/wendyos/device-uuid 2>/dev/null)
+    fi
+
     if [ "$fs_type" != "ext4" ]; then
-        announce "nothing to carry across the wipe: $DATA holds ${fs_type:-no filesystem at all}"
+        if [ "$_left" -eq 1 ]; then
+            announce "carrying the device identity an interrupted conversion sealed in $PRESERVE_CRED"
+        else
+            announce "nothing to carry across the wipe: $DATA holds ${fs_type:-no filesystem at all}"
+        fi
         return 0
     fi
 
@@ -1572,6 +1632,20 @@ preserve_identity() {
     if ! mount -t ext4 -o ro,noload "$DATA" "$PRESERVE_MNT" 2>/dev/null; then
         rmdir "$PRESERVE_MNT" 2>/dev/null || true
         abort convert_failed "cannot mount $DATA read-only to carry the device identity across the wipe. /data stays plain"
+    fi
+
+    # The sealed copy wins when it holds a uuid and /data either holds another
+    # one, made after a wipe, or is what an interrupted wipe left. Otherwise
+    # /data is the newer of the two and is sealed instead.
+    if [ "$_left" -eq 1 ] && [ -n "$_left_uuid" ] && {
+        [ "$wiped" -eq 1 ] ||
+        [ "$(cat "${PRESERVE_MNT}/etc/wendyos/device-uuid" 2>/dev/null)" != "$_left_uuid" ]
+    }; then
+        umount "$PRESERVE_MNT" 2>/dev/null \
+            || abort convert_failed "could not unmount $PRESERVE_MNT. /data stays plain"
+        rmdir "$PRESERVE_MNT" 2>/dev/null || true
+        announce "carrying the device identity an interrupted conversion sealed in $PRESERVE_CRED rather than what $DATA holds"
+        return 0
     fi
 
     # Name only what is really there. Absent is normal: a device may never have
@@ -1586,28 +1660,34 @@ preserve_identity() {
         _carried="$_carried $_item"
     done
 
-    # One tar run writes the whole archive, so a leftover from an attempt that
-    # aborted earlier is replaced rather than merged with this one.
+    # Sealing replaces the copy on /config whole.
     #
-    # With nothing to carry we write NOTHING and leave any existing archive
-    # alone. That is deliberate: if a restore ever failed and left /data
-    # unmountable, the archive on /config is the only surviving copy of the
-    # identity, and an empty one written over it would lose the device for
-    # good. The restore on the next boot is what consumes a leftover.
+    # stderr deliberately NOT suppressed: tar and systemd-creds say nothing on
+    # success, and when they fail their own message is the only clue why a
+    # device was refused encryption.
     #
-    # Writing straight to the final name needs no temp-and-rename dance, unlike
-    # the status file (C17). A torn archive can only be left by a power cut,
-    # and a power cut here is before the wipe, so /data is still intact and the
-    # next boot writes the archive again from the original.
+    # --xattrs is for the folder etc-overlay/etc. The overlay records a folder
+    # that was deleted and made again in the attribute trusted.overlay.opaque,
+    # and a renamed folder in trusted.overlay.redirect. Plain tar drops both.
+    # A restore would then bring back files of the image that the owner
+    # deleted, and empty a folder the owner renamed. GNU tar 1.35 with --xattrs
+    # stores every attribute when it packs. Which ones are set again is decided
+    # where the archive is unpacked (carry_identity, and restore_identity in
+    # setup-etc-binds.sh).
+    #
+    # --pax-option=delete=atime,delete=ctime,delete=mtime keeps the archive
+    # small. With --xattrs alone, tar writes a 1 KiB extra header for every
+    # member of every listed path, not only etc-overlay/etc, holding the access,
+    # change and modification times with fractions of a second. That doubles
+    # the size of small files against CRED_MAX. With the option a member gets
+    # an extra header only for its extended attributes, which are kept. What is
+    # lost is the fraction of a second of the modification time. The whole
+    # seconds stay in the main header. tar does not set the access time when it
+    # unpacks, and nothing can set the change time.
     if [ "$#" -gt 0 ]; then
-        if ! mkdir -p "$PRESERVE_DIR" 2>/dev/null; then
-            _why="could not create $PRESERVE_DIR"
-        # stderr deliberately NOT suppressed: tar says nothing on success, and
-        # when it fails its own message is the only clue why a device was
-        # refused encryption.
-        elif ! tar -C "$PRESERVE_MNT" -cf "$PRESERVE_TAR" "$@"; then
-            _why="could not write $PRESERVE_TAR"
-        fi
+        (umask 077 && tar -C "$PRESERVE_MNT" --exclude="$PRESERVE_SKIP" --xattrs \
+            --pax-option=delete=atime,delete=ctime,delete=mtime -cf "$PRESERVE_TAR" "$@") \
+            || _why="could not pack the device identity into $PRESERVE_TAR"
     fi
 
     if ! umount "$PRESERVE_MNT" 2>/dev/null; then
@@ -1616,20 +1696,114 @@ preserve_identity() {
     fi
     rmdir "$PRESERVE_MNT" 2>/dev/null || true
 
-    # On the disk, not in the page cache: /config has no journal, and the next
-    # thing that runs destroys the original.
-    if [ -z "$_why" ]; then
-        sync 2>/dev/null || _why="could not flush $PRESERVE_TAR to disk"
+    if [ -z "$_why" ] && [ "$#" -gt 0 ]; then
+        _size=$(stat -c %s "$PRESERVE_TAR" 2>/dev/null) || _size=0
+        if [ "$_size" -gt "$CRED_MAX" ]; then
+            _why="the device identity and the changes made to /etc on the device are $_size bytes, more than the $CRED_MAX a TPM-sealed credential holds"
+        elif ! seal_identity; then
+            _why="could not seal the device identity to the TPM in $PRESERVE_CRED"
+        fi
     fi
 
     [ -z "$_why" ] \
         || abort convert_failed "$_why, so the device identity could not be carried across the wipe. /data stays plain"
 
-    if [ -z "$_carried" ]; then
-        announce "nothing to carry across the wipe: $DATA holds none of $PRESERVE_ITEMS"
+    if [ -n "$_carried" ]; then
+        announce "carrying$_carried across the wipe, sealed to the TPM in $PRESERVE_CRED"
+    elif [ "$_left" -eq 1 ]; then
+        announce "carrying the device identity an interrupted conversion sealed in $PRESERVE_CRED"
     else
-        announce "carrying$_carried across the wipe in $PRESERVE_TAR"
+        announce "nothing to carry across the wipe: $DATA holds none of $PRESERVE_ITEMS"
     fi
+}
+
+# Unseal $PRESERVE_CRED into $1, readable by root only. --refuse-null: by
+# default systemd-creds accepts a keyless credential when Secure Boot is off,
+# and forging one needs no TPM.
+unseal_identity() {
+    (umask 077 && systemd-creds decrypt --refuse-null --name="$PRESERVE_CRED_NAME" \
+        "$PRESERVE_CRED" "$1")
+}
+
+# Seal $PRESERVE_TAR into $PRESERVE_CRED under the PCR policy of the /data
+# keyslot, and prove it unseals before the wipe destroys the original. The
+# explicit --tpm2-pcrs= keeps an empty policy SRK-only whatever the default.
+seal_identity() {
+    _check="${PRESERVE_TAR}.check"
+    # Durable under a temp name before the rename: systemd-creds renames
+    # without an fsync, which a power cut can turn into an empty credential.
+    if mkdir -p "$PRESERVE_DIR" 2>/dev/null &&
+        systemd-creds encrypt --with-key=tpm2 --tpm2-pcrs="$TPM_PCRS" \
+            --name="$PRESERVE_CRED_NAME" "$PRESERVE_TAR" "${PRESERVE_CRED}.new" &&
+        sync 2>/dev/null &&
+        mv -f "${PRESERVE_CRED}.new" "$PRESERVE_CRED" &&
+        sync 2>/dev/null &&
+        unseal_identity "$_check" &&
+        _want=$(sha256sum < "$PRESERVE_TAR") &&
+        _have=$(sha256sum < "$_check") &&
+        [ -n "$_want" ] && [ "$_want" = "$_have" ]; then
+        rm -f "$_check"
+        return 0
+    fi
+    # /data still holds the identity, so a copy that may not unseal goes.
+    rm -f "$_check" "${PRESERVE_CRED}.new" "$PRESERVE_CRED" 2>/dev/null
+    return 1
+}
+
+# 0 when every member of the archive $1 is at or under one of $PRESERVE_ITEMS
+# and is a regular file or a directory. Below etc-overlay/etc a member may also
+# be a symbolic link, or a character device 0,0, which is how the overlay
+# records a deleted file of the image. Unsealing proves no origin: anything
+# that boots on the device, or knows the TPM's public storage key, can make a
+# credential.
+#
+# Accepting links is safe only while two things hold. First, tar unpacks
+# without -P (--absolute-names). GNU tar 1.35 then first makes a link whose
+# target is absolute or contains .. as an empty placeholder file, and makes
+# the real link only after all other members (extract_symlink in tar's
+# src/extract.c), so no member of the same run is written through it. Never
+# add -P to the unpacking calls. Second, carry_identity unpacks the archive
+# once, into a new empty volume. A second run into the same folder finds the
+# links of the first, and tar writes a member below such a link through it.
+#
+# The type of each member is read together with its name from its line of
+# `tar -tv`. --numeric-owner keeps spaces out of the owner column. tar prints a
+# newline in a name as \n, so each member is one line. A line of any other
+# shape is refused: a date that is not YYYY-MM-DD HH:MM followed by one space
+# (tar prints a time it cannot convert as a number, and pads every date after a
+# longer one), or a link line with " -> " twice, where the name cannot be told
+# apart from the target.
+holds_only_identity() {
+    _names=$(tar -tf "$1" 2>/dev/null) || return 1
+    _list=$(tar --numeric-owner -tvf "$1" 2>/dev/null) || return 1
+    _allowed=$(printf '%s' "$PRESERVE_ITEMS" | tr -s ' ' '|')
+    _head='[-rwxsStT]{9} [0-9]+/[0-9]+ +'
+    _below=' [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} etc-overlay/etc/.'
+    printf '%s\n' "$_list" |
+        grep -Evq "^[-d]|^l${_head}[0-9]+${_below}.* -> |^c${_head}0,0${_below}" && return 1
+    printf '%s\n' "$_list" | grep -q '^l.* -> .* -> ' && return 1
+    printf '%s\n' "$_names" | grep -Eq '(^|/)\.\.(/|$)' && return 1
+    printf '%s\n' "$_names" | grep -Evq "^(${_allowed})(/|\$)" && return 1
+    return 0
+}
+
+# Unpack $PRESERVE_TAR into the filesystem on $1, the new volume.
+carry_identity() {
+    mkdir -p "$RECORD_MNT" 2>/dev/null || return 1
+    if ! mount -t ext4 "$1" "$RECORD_MNT" 2>/dev/null; then
+        rmdir "$RECORD_MNT" 2>/dev/null || true
+        return 1
+    fi
+    _rc=0
+    # GNU tar 1.35 with --xattrs sets only user.* attributes when it unpacks,
+    # unless --xattrs-include names others. The overlay's attributes are
+    # trusted.overlay.* (see preserve_identity). Setting a trusted.* attribute
+    # needs root with CAP_SYS_ADMIN.
+    tar -C "$RECORD_MNT" -xpf "$PRESERVE_TAR" --xattrs --xattrs-include='trusted.overlay.*' || _rc=1
+    sync 2>/dev/null || _rc=1
+    umount "$RECORD_MNT" 2>/dev/null || _rc=1
+    rmdir "$RECORD_MNT" 2>/dev/null || true
+    return "$_rc"
 }
 
 announce "converting /data to LUKS2 (this device was armed through $CONF)"
@@ -1675,6 +1849,11 @@ preserve_identity
 #    that reason, where the plain path above only warns.
 grow_partition \
     || abort convert_failed "the /data partition did not grow to fill $DISK, so the wipe would not cover the whole device. /data stays plain"
+
+# From here /data is being destroyed. Without the stamp a retry would trust
+# what is left of it over the sealed identity (preserve_identity).
+{ : > "$WIPE_STAMP" && sync; } 2>/dev/null \
+    || abort convert_failed "cannot write $WIPE_STAMP before the wipe. /data stays plain"
 
 # 3) Wipe the raw partition BEFORE luksFormat (C5). luksFormat writes a header
 #    and does not touch the payload, so without this every block of the old
@@ -1760,6 +1939,17 @@ if ! mkfs.ext4 -q -E lazy_journal_init=1 -L data "/dev/mapper/$INIT_MAP"; then
     abort_container convert_failed "mkfs.ext4 inside the new container failed"
 fi
 
+# The identity goes in before the TPM seal and the marker, so the rollback and
+# the marker's erase both still find its sealed copy on /config. FAILS CLOSED:
+# a volume finished without it brings the device back a stranger.
+if [ -f "$PRESERVE_TAR" ]; then
+    if ! carry_identity "/dev/mapper/$INIT_MAP"; then
+        cryptsetup close "$INIT_MAP" 2>/dev/null || true
+        abort_container convert_failed "could not write the device identity into the new volume"
+    fi
+    rm -f "$PRESERVE_TAR" 2>/dev/null || true
+fi
+
 cryptsetup close "$INIT_MAP" 2>/dev/null || true
 
 # 6) Seal a keyslot to the TPM. PCR binding per $PCR_ARG: a PCR list on x86
@@ -1832,7 +2022,9 @@ if [ "$record_written" -ne 1 ]; then
 fi
 
 # 10) Clear the marker LAST, immediately before the reboot (C34), so a spurious
-#     retry can only ever erase a freshly formatted, still-empty volume.
+#     retry can only ever erase a freshly formatted volume whose only content,
+#     the identity, is still sealed on /config. That copy stays until a boot
+#     has unlocked the finished volume (see the unlock path).
 clear_marker
 
 write_status encrypted "/data was converted to LUKS2 (TPM $POLICY, no recovery key yet, secure_erase=$erase_method), rebooting into the encrypted state"
