@@ -20,18 +20,20 @@ class DriverInputsTests(unittest.TestCase):
         return resolve(manifest, device)
 
     def test_fetch_uris_pin_git_rev_and_firmware_hashes(self):
-        uris = fetch_uris(self.resolved("jetson-orin-nano"))
+        resolved = self.resolved("jetson-orin-nano")
+        uris = fetch_uris(resolved)
         git = [u for u in uris if u.startswith("git://")]
         self.assertEqual(len(git), 1)
         self.assertIn("rev=070e486a6d462c79bf6356832af28e45c1b94519", git[0])
         self.assertIn("protocol=https", git[0])
         self.assertIn("destsuffix=driver-src", git[0])
-        self.assertEqual(sum("sha256sum=" in u for u in uris), 7)
+        self.assertEqual(sum("sha256sum=" in u for u in uris), len(resolved["firmware"]))
 
     def test_iq_variant_has_no_git_source(self):
-        uris = fetch_uris(self.resolved("dragonwing-iq-9075"))
+        resolved = self.resolved("dragonwing-iq-9075")
+        uris = fetch_uris(resolved)
         self.assertEqual([u for u in uris if u.startswith("git://")], [])
-        self.assertEqual(sum("sha256sum=" in u for u in uris), 3)
+        self.assertEqual(sum("sha256sum=" in u for u in uris), len(resolved["firmware"]))
 
     def test_firmware_layout_pairs_download_name_with_path(self):
         layout = firmware_layout(self.resolved("raspberry-pi-5"))
@@ -45,7 +47,7 @@ class DriverInputsTests(unittest.TestCase):
         # name to a mirror path, so the two must be the same.
         resolved = self.resolved("raspberry-pi-5")
         uris = [u for u in fetch_uris(resolved) if "sha256sum=" in u]
-        self.assertEqual(len(uris), 7)
+        self.assertEqual(len(uris), len(resolved["firmware"]))
         for uri in uris:
             params = dict(p.split("=", 1) for p in uri.split(";")[1:])
             self.assertEqual(params["downloadfilename"], params["sha256sum"])
