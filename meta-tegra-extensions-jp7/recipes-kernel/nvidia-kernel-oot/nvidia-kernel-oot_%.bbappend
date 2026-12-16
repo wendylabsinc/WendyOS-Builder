@@ -11,3 +11,8 @@ SRC_URI += " \
     file://0002-rtl8822ce-turn-on-the-driver-s-silent-reset.patch;patchdir=nvidia-oot \
     file://0003-rtl8822ce-log-a-TX-DMA-error-and-dump-the-TX-rings-once.patch;patchdir=nvidia-oot \
 "
+
+# The kernel prefers the Jetson crypto engine, but for disk encryption the CPU is
+# far faster. The name here must match the file, tegra-se.ko.
+KERNEL_MODULE_PROBECONF += "tegra-se"
+module_conf_tegra-se = "blacklist tegra_se"
