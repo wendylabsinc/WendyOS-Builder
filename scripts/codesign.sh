@@ -18,9 +18,11 @@
 #   CODESIGN_TOKEN  GitHub OIDC token for audience pki.wendy.dev (required).
 #                   The service picks the signing rule from its claims.
 #
-# Transient answers (429 rate limit, 503 busy, and curl's other transient
-# codes) are retried a bounded number of times, honouring Retry-After; any
-# other failure exits non-zero so nothing ships without signatures.
+# Every failure is retried, at most 5 times within 2 minutes, honouring
+# Retry-After: besides 429 and 503, a dropped or refused connection and a
+# 401 (the service answers 401 when it cannot fetch GitHub's keys) are often
+# transient. A failure that outlasts the retries exits non-zero, so nothing
+# ships without signatures; a permanent 401/403 fails after about 30 seconds.
 set -euo pipefail
 
 : "${CODESIGN_TOKEN:?CODESIGN_TOKEN is required}"
@@ -40,7 +42,8 @@ sign() {
   # The token goes in a header file, never on the command line or in the log.
   if ! jq -n --arg digest "$1" --arg algorithm "$2" \
       '{digest: $digest, digest_alg: "sha384", format: "cms", request_timestamp: true, algorithm: $algorithm}' |
-    curl --silent --show-error --fail-with-body --max-time 60 --retry 5 \
+    curl --silent --show-error --fail-with-body --max-time 60 \
+      --retry 5 --retry-all-errors --retry-max-time 120 \
       -H @<(printf 'Authorization: Bearer %s\n' "$CODESIGN_TOKEN") \
       -H 'Content-Type: application/json' --data-binary @- \
       --output "$response" "$url"; then

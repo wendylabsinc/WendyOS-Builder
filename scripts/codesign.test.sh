@@ -15,7 +15,9 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 # The stub answers like the service: {"envelope": base64(DER)}. Its "DER" is
 # "<algorithm>:<digest>" so the test can check what was asked for. MODE file:
-# ok, 429-once (one rate limit, then ok) or 403.
+# ok, 429-once (one rate limit, then ok), drop-once (closes the connection
+# without an answer, then ok), 401-once (cannot fetch GitHub's keys, then ok)
+# or 403.
 cat > "$tmp/stub.py" <<'PY'
 import base64, json, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -35,6 +37,13 @@ class Stub(BaseHTTPRequestHandler):
         if mode == "429-once":
             (tmp / "MODE").write_text("ok")
             return self.answer(429, {"error": "RATE_LIMITED"}, {"Retry-After": "1"})
+        if mode == "drop-once":
+            (tmp / "MODE").write_text("ok")
+            self.close_connection = True
+            return
+        if mode == "401-once":
+            (tmp / "MODE").write_text("ok")
+            return self.answer(401, {"error": "UNAUTHENTICATED"})
         if mode == "403":
             return self.answer(403, {"error": "RULE_NOT_MATCHED", "request_id": "r1"})
         envelope = base64.b64encode(f"{body['algorithm']}:{body['digest']}".encode()).decode()
@@ -102,18 +111,23 @@ jq -e -s 'all(.[]; .auth == "Bearer test-token" and .body.digest_alg == "sha384"
               and (.body | has("signer_id") | not))' "$tmp/requests.jsonl" > /dev/null \
   || fail "request shape"
 
-# A rate limit is retried.
-rm -rf "$out"
-echo 429-once > "$tmp/MODE"
-"$here/codesign.sh" --test-url "$stub" "$out" "$tmp/entry-b.json" "$tmp/deploy" > /dev/null || fail "429 not retried"
-[[ -s "$out/$p/sbom.spdx.tar.zst.ecdsa.p7s" ]] || fail "no signature after retry"
+# A rate limit, a dropped connection and a 401 are retried.
+for mode in 429-once drop-once 401-once; do
+  rm -rf "$out"
+  echo "$mode" > "$tmp/MODE"
+  "$here/codesign.sh" --test-url "$stub" "$out" "$tmp/entry-b.json" "$tmp/deploy" > /dev/null 2>&1 \
+    || fail "$mode not retried"
+  [[ -s "$out/$p/sbom.spdx.tar.zst.ecdsa.p7s" ]] || fail "no signature after $mode"
+done
 
-# Any other refusal fails the run.
+# A refusal that outlasts the retries fails the run, within the bound.
 rm -rf "$out"
 echo 403 > "$tmp/MODE"
+SECONDS=0
 if "$here/codesign.sh" --test-url "$stub" "$out" "$tmp/entry-b.json" "$tmp/deploy" 2> "$tmp/err"; then
   fail "403 did not fail"
 fi
+(( SECONDS < 150 )) || fail "403 took ${SECONDS}s to fail"
 grep -q RULE_NOT_MATCHED "$tmp/err" || fail "403 error body not reported"
 grep -q test-token "$tmp/err" && fail "token leaked into the error output"
 
