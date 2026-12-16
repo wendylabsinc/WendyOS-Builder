@@ -7,6 +7,8 @@
 #                               add-ons found on /data.
 #   - wendyos-kernel-devkit:    the out-of-tree build kit, deployed next to
 #                               the image and not installed in it.
+#   - <name>-builtin:           the add-ons in WENDYOS_BUILTIN_DRIVERS,
+#                               installed dormant in the image.
 #
 # systemd's sysext support, what merges an add-on onto /usr, is turned on in
 # wendyos.conf, because the /etc overlay needs it too.
@@ -22,3 +24,8 @@ IMAGE_INSTALL:append:pn-wendyos-image = " wendyos-sysext-apply"
 # do_populate_sysroot, which never reaches the devkit's deploy task and leaves
 # DEPLOY_DIR_IMAGE without the tarball.
 EXTRA_IMAGEDEPENDS:append:pn-wendyos-image = " wendyos-kernel-devkit:do_deploy"
+
+# Add-ons bundled into the image (WENDYOS_BUILTIN_DRIVERS), plus the list of
+# them the publisher records next to the image.
+IMAGE_INSTALL:append:pn-wendyos-image = " ${@' '.join(n + '-builtin' for n in (d.getVar('WENDYOS_BUILTIN_DRIVERS') or '').split())}"
+EXTRA_IMAGEDEPENDS:append:pn-wendyos-image = " wendyos-builtin-drivers-list:do_deploy"
