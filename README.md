@@ -220,6 +220,7 @@ To change a setting, add a line to `build/conf/local.conf`, for example
 | `WENDYOS_PERSIST_JOURNAL_LOGS` | per board | Keeps logs on `/data` across reboots. |
 | `WENDYOS_DATA_ENCRYPTED` | `1` on Jetson and x86 | Adds support for encrypting `/data` (LUKS2, key sealed to the TPM). See below. |
 | `WENDYOS_NVIDIA_DGPU` | `1` on x86 | Adds the NVIDIA GPU driver stack. |
+| `WENDYOS_BUILDKIT` | `1`; `0` on Pi 3, UNO Q and VMs | Adds BuildKit, so the device can be a build host. |
 | `WENDYOS_GAME_CONTROLLER` | `1` | Kernel support for game controllers ([details](docs/game-controller-support.md)). |
 
 A few things to know:
