@@ -15,7 +15,6 @@ RDEPENDS:${PN} = " \
     tegra-tools-tegrastats \
     tegra-rootfs-redundancy \
     setup-nv-boot-control \
-    tegra-se-blacklist \
     packagegroup-nvidia-container \
     "
 # Only Thor's boot chain carries the boot-priority overlay (tegra-overlays.inc).
