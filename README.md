@@ -536,14 +536,15 @@ openssl x509 -inform DER -in ca.der -out ecdsa-ca.pem
 Take that URL only if it is on `crl.pki.wendy.dev`, the production CA host,
 fetched over HTTPS. Do the same for the `.mldsa.p7s` file to get
 `mldsa-ca.pem`. The certificates in a signature are supplied with it, so the
-chain is checked only against the CA certificate you download.
+chain is checked only against the CA certificate you download: `-no-CApath
+-no-CAstore` stop openssl from also trusting the CAs installed on your system.
 
 ECDSA signature (OpenSSL 3 or later; use `-purpose any` if yours does not
 know `codesign`):
 
 ```bash
 openssl cms -verify -binary -inform DER -in "$f.ecdsa.p7s" -content "$f" \
-  -CAfile ecdsa-ca.pem -partial_chain -purpose codesign -no_check_time \
+  -CAfile ecdsa-ca.pem -no-CApath -no-CAstore -partial_chain -purpose codesign -no_check_time \
   -signer ecdsa-signer.pem -out /dev/null
 ```
 
@@ -555,7 +556,7 @@ LibreSSL (the macOS default) has no ML-DSA.
 ```bash
 openssl dgst -sha384 -binary "$f" > "$f.sha384"
 openssl cms -verify -binary -inform DER -in "$f.mldsa.p7s" -content "$f.sha384" \
-  -CAfile mldsa-ca.pem -partial_chain -purpose codesign -no_check_time \
+  -CAfile mldsa-ca.pem -no-CApath -no-CAstore -partial_chain -purpose codesign -no_check_time \
   -signer mldsa-signer.pem -out /dev/null
 ```
 
