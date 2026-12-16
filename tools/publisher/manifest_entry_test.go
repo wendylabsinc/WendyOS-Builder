@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -229,5 +230,25 @@ func TestManifestEntryDevkitOmitted(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "devkit") {
 		t.Errorf("devkit key present for an entry without one: %s", raw)
+	}
+}
+
+// --stage-only must name exactly the object the real upload writes, so the
+// signatures CI makes from the staged entry land next to the uploaded files.
+func TestStagedUploadReportsTheUploadPath(t *testing.T) {
+	local := filepath.Join(t.TempDir(), "img.wic.zst")
+	if err := os.WriteFile(local, []byte("image"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := <-stagedUploadAsync(context.Background(), nil, prPrefix(7), local, "dev", "1.2.3")
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	want := imageObjectPath(prPrefix(7), "dev", "1.2.3", "img.wic.zst")
+	if got.path != want || got.size != 5 {
+		t.Fatalf("got %q (%d bytes), want %q (5 bytes)", got.path, got.size, want)
+	}
+	if got := <-stagedUploadAsync(context.Background(), nil, "", local+".missing", "dev", "1.2.3"); got.err == nil {
+		t.Fatal("missing local file: no error")
 	}
 }

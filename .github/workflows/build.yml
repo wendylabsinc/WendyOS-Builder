@@ -1031,7 +1031,14 @@ jobs:
             echo "::endgroup::"
           done
 
-      - name: Upload image and emit manifest entry
+      # Compress, sign, then upload: nothing reaches the bucket before its
+      # signatures exist. Re-publishing a version overwrites its objects, so
+      # signing after the upload could leave new bytes behind the old
+      # manifest checksum. This step compresses and checksums every file and
+      # writes each variant's manifest entry with the object paths the upload
+      # will use; the signing steps read those entries, and "Upload files and
+      # emit manifest entries" runs the same publisher arguments for real.
+      - name: Compress files and stage manifest entries
         env:
           DEVICE: ${{ matrix.device }}
           MAP: ${{ steps.vars.outputs.map }}
@@ -1132,7 +1139,6 @@ jobs:
             ARGS=(
               --device "$DEVICE"
               --version "$UPLOAD_VERSION"
-              --access-token "$TOKEN"
               --upload-only
               --metadata-out "$ENTRY_FILE"
             )
@@ -1210,21 +1216,10 @@ jobs:
               ARGS+=(--devkit-file "$DEVKIT_FILE" --devkit-kernel "$DEVKIT_KVER" --devkit-machine "$MACHINE")
             fi
 
-            # No retry loop: uploads go to unique per-version paths (no shared
-            # state to race on) and the publisher retries transient GCS errors
-            # on every upload request, including session start and compose.
-            "$RUNNER_TEMP/publisher" "${ARGS[@]}"
-            # Keep the canonical identity for board-specific metadata handling.
-            # Aliases receive the computed metadata and this variant's devkit.
-            alias=$(jq -r --arg key "$DEVICE/$STORAGE" '.[$key].manifest_alias // empty' \
-              "$GITHUB_WORKSPACE/wendyos/.github/device-artifacts.json")
-            if [[ -n "$alias" ]]; then
-              [[ "$alias" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "invalid manifest alias" >&2; exit 1; }
-            fi
-            jq --arg alias "$alias" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
-              '.aliases = (if $alias == "" then [] else [$alias] end) | .build_run_id = $run | .build_run_attempt = $attempt' \
-              "$ENTRY_FILE" > "$ENTRY_FILE.tmp"
-            mv "$ENTRY_FILE.tmp" "$ENTRY_FILE"
+            # The upload step replays these arguments. The access token stays
+            # out of the file; each step fetches its own.
+            printf '%s\0' "${ARGS[@]}" > "$RUNNER_TEMP/publisher-args-${STORAGE}"
+            "$RUNNER_TEMP/publisher" "${ARGS[@]}" --stage-only --access-token "$TOKEN"
             echo "::endgroup::"
           done
 
@@ -1234,11 +1229,11 @@ jobs:
       # nightly or release rule from the token's ref; this job signs exactly
       # those runs. detect-changes already refuses a 'version' override there;
       # as a second guard, a trusted run whose checkout is not the run's own
-      # commit fails here rather than publish. Signing runs before the manifest
-      # entry is handed to publish, so a failed signature keeps this device out
-      # of the manifests. With no manifest entry, a board with driver add-ons
-      # also fails "Discover drivers and devkits", which holds back the add-ons
-      # of every board (as on main for any failed build).
+      # commit fails here rather than publish. Signing runs on the staged files
+      # before anything is uploaded, so a failed signature uploads nothing and
+      # keeps this device out of the manifests. With no manifest entry, a board
+      # with driver add-ons also fails "Discover drivers and devkits", which
+      # holds back the add-ons of every board (as on main for any failed build).
       - name: Decide whether to sign
         id: codesign
         run: |
@@ -1286,6 +1281,38 @@ jobs:
           destination: wendyos-images-public
           parent: false
           gzip: false
+
+      # Signatures first, so a file never sits in the bucket without them.
+      - name: Upload files and emit manifest entries
+        env:
+          DEVICE: ${{ matrix.device }}
+          MAP: ${{ steps.vars.outputs.map }}
+        run: |
+          set -euo pipefail
+          TOKEN=$(gcloud auth print-access-token)
+          for token in $MAP; do
+            IFS='|' read -r STORAGE _ MACHINE <<< "$token"
+            echo "::group::upload $STORAGE ($MACHINE)"
+            ENTRY_FILE="$GITHUB_WORKSPACE/manifest-entry-${DEVICE}-${STORAGE}.json"
+            mapfile -d '' -t ARGS < "$RUNNER_TEMP/publisher-args-${STORAGE}"
+            # No retry loop: uploads go to unique per-version paths (no shared
+            # state to race on) and the publisher retries transient GCS errors
+            # on every upload request, including session start and compose.
+            # The files are already compressed, so this only uploads.
+            "$RUNNER_TEMP/publisher" "${ARGS[@]}" --access-token "$TOKEN"
+            # Keep the canonical identity for board-specific metadata handling.
+            # Aliases receive the computed metadata and this variant's devkit.
+            alias=$(jq -r --arg key "$DEVICE/$STORAGE" '.[$key].manifest_alias // empty' \
+              "$GITHUB_WORKSPACE/wendyos/.github/device-artifacts.json")
+            if [[ -n "$alias" ]]; then
+              [[ "$alias" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "invalid manifest alias" >&2; exit 1; }
+            fi
+            jq --arg alias "$alias" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+              '.aliases = (if $alias == "" then [] else [$alias] end) | .build_run_id = $run | .build_run_attempt = $attempt' \
+              "$ENTRY_FILE" > "$ENTRY_FILE.tmp"
+            mv "$ENTRY_FILE.tmp" "$ENTRY_FILE"
+            echo "::endgroup::"
+          done
 
       - name: Upload manifest entry artifact
         # Runs on PRs too: publish-pr (a separate job) consumes these
