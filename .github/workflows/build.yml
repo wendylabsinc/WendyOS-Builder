@@ -88,7 +88,7 @@ jobs:
           VERSION_INPUT: ${{ inputs.version }}
         run: |
           if [[ -n "$VERSION_INPUT" && ( "$GITHUB_REF" == "refs/heads/main" || "$GITHUB_REF" == refs/tags/*.*.* ) ]]; then
-            echo "::error::The 'version' input is not allowed on $GITHUB_REF: runs there are signed and must build their own commit. To build another ref, run this workflow from that branch ('Use workflow from') and leave 'version' empty."
+            echo "::error::The 'version' input is not allowed on $GITHUB_REF: runs there are signed and must build their own commit. To build another ref, run this workflow from that branch ('Use workflow from') and leave 'version' empty. Note that a run from another branch publishes its files unsigned and moves latest_nightly to its build."
             exit 1
           fi
 
@@ -1236,7 +1236,9 @@ jobs:
       # as a second guard, a trusted run whose checkout is not the run's own
       # commit fails here rather than publish. Signing runs before the manifest
       # entry is handed to publish, so a failed signature keeps this device out
-      # of the manifests.
+      # of the manifests. With no manifest entry, a board with driver add-ons
+      # also fails "Discover drivers and devkits", which holds back the add-ons
+      # of every board (as on main for any failed build).
       - name: Decide whether to sign
         id: codesign
         run: |
