@@ -619,6 +619,20 @@ func uploadFileAsync(ctx context.Context, bucket *storage.BucketHandle, prefix, 
 	return resultChan
 }
 
+// stagedUploadAsync stands in for uploadFileAsync under --stage-only: it
+// reports the object path and size the upload would produce, touching nothing.
+func stagedUploadAsync(_ context.Context, _ *storage.BucketHandle, prefix, localPath, deviceType, version string) <-chan uploadResult {
+	resultChan := make(chan uploadResult, 1)
+	info, err := os.Stat(localPath)
+	if err != nil {
+		resultChan <- uploadResult{err: fmt.Errorf("failed to stat local file: %w", err)}
+	} else {
+		resultChan <- uploadResult{path: imageObjectPath(prefix, deviceType, version, filepath.Base(localPath)), size: info.Size()}
+	}
+	close(resultChan)
+	return resultChan
+}
+
 // calculateChecksum calculates the SHA256 checksum of a file
 func calculateChecksum(filePath string) (string, error) {
 	file, err := os.Open(filePath)
@@ -1196,6 +1210,7 @@ func main() {
 	masterManifestOnly := flag.Bool("master-manifest-only", false, "Only update the master manifest, skip upload and device manifest")
 	masterManifestBatch := flag.String("master-manifest-batch", "", "JSON array of device/version/nightly/stability updates to publish in one master manifest write; --pr selects the namespace")
 	uploadOnly := flag.Bool("upload-only", false, "Upload files without touching any manifest; requires --metadata-out (a serialised publish job applies the manifest writes later)")
+	stageOnly := flag.Bool("stage-only", false, "With --upload-only: compress and checksum, write the manifest entry with the object paths an upload would use, and upload nothing (CI signs the staged files before uploading them)")
 	metadataOut := flag.String("metadata-out", "", "Path to write the manifest-entry JSON produced by --upload-only")
 	applyMetadata := flag.String("apply-metadata", "", "Path to a manifest-entry JSON (from --upload-only); updates the device manifest from it without uploading")
 	listImages := flag.Bool("list", false, "List all images in the bucket")
@@ -1417,6 +1432,9 @@ func main() {
 			if *updateOnly || *masterManifestOnly {
 				log.Fatal("--upload-only cannot be combined with --update-only or --master-manifest-only")
 			}
+		}
+		if *stageOnly && !*uploadOnly {
+			log.Fatal("--stage-only requires --upload-only")
 		}
 		if !*updateOnly && !*masterManifestOnly {
 			// A driver add-on is publishable on its own: it attaches to a version
@@ -1783,36 +1801,40 @@ func main() {
 
 		// Upload files in parallel
 		log.Info("Starting parallel uploads...")
+		upload := uploadFileAsync
+		if *stageOnly {
+			upload = stagedUploadAsync
+		}
 
 		var mainUploadChan <-chan uploadResult
 		if mainResult.compressedPath != "" {
-			mainUploadChan = uploadFileAsync(ctx, bucket, prefix, mainResult.compressedPath, *deviceType, *version)
+			mainUploadChan = upload(ctx, bucket, prefix, mainResult.compressedPath, *deviceType, *version)
 		}
 
 		var otaUpdateUploadChan <-chan uploadResult
 		if otaUpdateResult.compressedPath != "" {
-			otaUpdateUploadChan = uploadFileAsync(ctx, bucket, prefix, otaUpdateResult.compressedPath, *deviceType, *version)
+			otaUpdateUploadChan = upload(ctx, bucket, prefix, otaUpdateResult.compressedPath, *deviceType, *version)
 		}
 
 		var recoveryUploadChan <-chan uploadResult
 		if recoveryResult.compressedPath != "" && !recoveryDedup {
-			recoveryUploadChan = uploadFileAsync(ctx, bucket, prefix, recoveryResult.compressedPath, *deviceType, *version)
+			recoveryUploadChan = upload(ctx, bucket, prefix, recoveryResult.compressedPath, *deviceType, *version)
 		}
 
 		var flashpackUploadChan <-chan uploadResult
 		if flashpackResult.compressedPath != "" {
-			flashpackUploadChan = uploadFileAsync(ctx, bucket, prefix, flashpackResult.compressedPath, *deviceType, *version)
+			flashpackUploadChan = upload(ctx, bucket, prefix, flashpackResult.compressedPath, *deviceType, *version)
 		}
 
 		var sbomUploadChan <-chan uploadResult
 		if sbomResult.compressedPath != "" {
-			sbomUploadChan = uploadFileAsync(ctx, bucket, prefix, sbomResult.compressedPath, *deviceType, *version)
+			sbomUploadChan = upload(ctx, bucket, prefix, sbomResult.compressedPath, *deviceType, *version)
 		}
 
 		// bmap is a small XML file; upload it in parallel with the others.
 		var bmapUploadChan <-chan uploadResult
 		if *bmapFile != "" {
-			bmapUploadChan = uploadFileAsync(ctx, bucket, prefix, *bmapFile, *deviceType, *version)
+			bmapUploadChan = upload(ctx, bucket, prefix, *bmapFile, *deviceType, *version)
 		}
 
 		// Already squashfs-xz: upload verbatim, with sha256 over the exact bytes
@@ -1839,7 +1861,7 @@ func main() {
 			if linkErr := os.Symlink(absExt, linkPath); linkErr != nil {
 				log.WithError(linkErr).Fatal("Failed to stage extension upload")
 			}
-			extUploadChan = uploadFileAsync(ctx, bucket, prefix, linkPath, *deviceType, *version)
+			extUploadChan = upload(ctx, bucket, prefix, linkPath, *deviceType, *version)
 		}
 
 		// Already zstd: uploads verbatim, same as the .raw.
@@ -1852,7 +1874,7 @@ func main() {
 				log.WithError(sumErr).Fatal("Failed to checksum devkit file")
 			}
 			devkitChecksum = sum
-			devkitUploadChan = uploadFileAsync(ctx, bucket, prefix, *devkitFile, *deviceType, *version)
+			devkitUploadChan = upload(ctx, bucket, prefix, *devkitFile, *deviceType, *version)
 		}
 
 		// The seekable-zstd OS image now IS the main file (compressFile produced

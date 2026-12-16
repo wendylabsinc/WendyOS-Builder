@@ -169,6 +169,97 @@ with (Path(os.environ["TEST_ROOT"]) / "calls.jsonl").open("a") as f:
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(calls, [])
 
+    def run_guard(self, name, **env):
+        output = self.root / "output"
+        output.write_text("")
+        result = subprocess.run(["bash", "-c", step_script(name)],
+                                env=dict(self.env, GITHUB_OUTPUT=str(output), **env),
+                                text=True, capture_output=True, timeout=20)
+        return result, output.read_text()
+
+    def test_version_override_is_refused_on_main_and_release_tags(self):
+        cases = [
+            ("refs/heads/main", "lab/x", 1),
+            ("refs/tags/1.2.3", "abc123", 1),
+            ("refs/tags/v1.2.3", "main", 1),
+            ("refs/heads/main", "", 0),
+            ("refs/tags/1.2.3", "", 0),
+            ("refs/heads/lab/x", "some-sha", 0),
+            ("refs/pull/7/merge", "", 0),
+        ]
+        for ref, version, code in cases:
+            with self.subTest(ref=ref, version=version):
+                result, _ = self.run_guard("Refuse a version override on main or a release tag",
+                                           GITHUB_REF=ref, VERSION_INPUT=version)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+
+    def test_signs_only_the_runs_own_commit_on_main_or_release_tags(self):
+        checkout = self.root / "wendyos"  # created by setUp
+        git = ["git", "-C", str(checkout), "-c", "user.name=t", "-c", "user.email=t@test.invalid",
+               "-c", "commit.gpgsign=false"]
+        subprocess.run(git + ["init", "-q"], check=True)
+        subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "built"], check=True)
+        built = subprocess.run(git + ["rev-parse", "HEAD"], check=True,
+                               capture_output=True, text=True).stdout.strip()
+        other = "0" * 40
+        cases = [
+            ("refs/heads/main", built, "sign=true\n"),
+            ("refs/tags/1.2.3", built, "sign=true\n"),
+            ("refs/tags/v1.2.3", built, "sign=true\n"),
+            ("refs/pull/7/merge", built, "sign=false\n"),
+            ("refs/heads/lab/x", other, "sign=false\n"),
+            ("refs/tags/nightly-20261201", built, "sign=false\n"),
+            # A trusted run that checked out other code fails instead.
+            ("refs/heads/main", other, None),
+            ("refs/tags/1.2.3", other, None),
+        ]
+        for ref, sha, expected in cases:
+            with self.subTest(ref=ref, sha=sha):
+                result, output = self.run_guard("Decide whether to sign", GITHUB_REF=ref, GITHUB_SHA=sha)
+                self.assertEqual(result.returncode, 0 if expected else 1, result.stderr)
+                self.assertEqual(output, expected or "")
+
+    def test_upload_replays_the_staged_publisher_arguments(self):
+        # The upload step must publish exactly what the stage step staged and
+        # the signing steps signed, and the token must never reach the file.
+        self.executable("run/publisher", '''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+with (Path(os.environ["TEST_ROOT"]) / "calls.jsonl").open("a") as f:
+    f.write(json.dumps({"args": args}) + "\\n")
+Path(args[args.index("--metadata-out") + 1]).write_text(json.dumps({"device": "dev"}))
+''')
+        (self.root / "wendyos/scripts").mkdir()
+        self.executable("wendyos/scripts/resolve-artifacts.sh", '''#!/bin/sh
+printf 'IMAGE_KIND=qcomflash-bundle\\nIMAGE_FILE="%s/a b-%s.tar"\\n' "$DEPLOY_DIR" "$STORAGE"
+echo FLASHPACK_REQUIRED=false PASS_STORAGE=true
+''')
+        (self.root / "wendyos/.github").mkdir()
+        self.write_json("wendyos/.github/device-artifacts.json", {"dev/sd": {"manifest_alias": "dev-alias"}})
+        self.env.update(DEVICE="dev", MAP="nvme|b|m1 sd|b|m2", IS_RELEASE="false",
+                        UPLOAD_VERSION="1.2.3", GITHUB_EVENT_NAME="push",
+                        GITHUB_RUN_ID="9", GITHUB_RUN_ATTEMPT="2")
+
+        result, staged = self.run_step("Compress files and stage manifest entries")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(staged), 2)
+        for storage, call in zip(("nvme", "sd"), staged):
+            self.assertEqual(call["args"][-3:], ["--stage-only", "--access-token", "test-token"])
+            saved = (self.root / f"run/publisher-args-{storage}").read_text()
+            self.assertNotIn("--access-token", saved)
+            self.assertNotIn("test-token", saved)
+        (self.root / "calls.jsonl").unlink()
+
+        result, uploaded = self.run_step("Upload files and emit manifest entries")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([c["args"] for c in uploaded],
+                         [[a for a in c["args"] if a != "--stage-only"] for c in staged])
+        self.assertIn("--file", uploaded[1]["args"])
+        self.assertIn(str(self.root / "build/tmp/deploy/images/m2/a b-sd.tar"), uploaded[1]["args"])
+        sd = json.loads((self.root / "manifest-entry-dev-sd.json").read_text())
+        self.assertEqual(sd, {"device": "dev", "aliases": ["dev-alias"],
+                              "build_run_id": "9", "build_run_attempt": "2"})
 
 if __name__ == "__main__":
     unittest.main()
