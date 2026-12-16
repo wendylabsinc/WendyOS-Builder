@@ -71,6 +71,9 @@ WENDYOS_DRIVER_DEVKIT_FIRMWARE = " \
     LICENCE.ibt_firmware \
     "
 
+# Ship the BE202 add-on in the image; it stays dormant until the card is present.
+WENDYOS_BUILTIN_DRIVERS ?= "intel-be202"
+
 # Package stripping skips signed modules. Strip in kbuild before signing, for
 # both the kernel's modules and the two external module recipes used on IQ.
 EXTRA_OEMAKE:append:pn-linux-qcom-next = " INSTALL_MOD_STRIP=1"

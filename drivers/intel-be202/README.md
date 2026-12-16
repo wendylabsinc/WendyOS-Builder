@@ -9,8 +9,15 @@ their base `btusb`/`btintel` modules with firmware from the package.
 
 ## Installation
 
-Use a WendyOS image with driver add-on support and a published add-on matching
-its kernel. With the BE202 fitted and wired management connected:
+WendyOS images for the boards this README covers bundle the add-on, so there is
+no install step: it loads when a BE202 is present.
+`wendy device drivers remove intel-be202` turns the bundled copy off, and
+`wendy device drivers install intel-be202` turns it back on. A removal is kept
+across reboots and OS updates, but a reflash brings the bundled driver back.
+
+On an image that does not bundle it, use a WendyOS image with driver add-on
+support and a published add-on matching its kernel. With the BE202 fitted and
+wired management connected:
 
 ```sh
 wendy device drivers list --available
