@@ -30,6 +30,7 @@ Commands:
   events                        Monitor NAN events until interrupted
   schedule-default              Configure a portable 2.4 GHz NDP schedule if none is active
   schedule <arguments...>       Run wpa_cli nan_sched_config_map
+  mesh-ndi-create               Apply mesh firewall and create wnanndi0
   ndi-create [interface]        Create a NAN data interface (default: ndi0)
   ndi-remove [interface]        Remove a NAN data interface
   ndp-request <arguments...>    Request a NAN data path
@@ -526,9 +527,18 @@ schedule)
     [ "$#" -gt 0 ] || usage
     expect_ok iface_cli nan_sched_config_map "$@"
     ;;
-ndi-create)
+mesh-ndi-create|ndi-create)
     [ "$#" -le 1 ] || usage
+    if [ "$command" = mesh-ndi-create ]; then
+        [ "$#" -eq 0 ] || usage
+        set -- wnanndi0
+    fi
     lock_lifecycle
+    # Older agents use ndi-create directly. Require the same protection
+    # there, without changing the policy for app-owned interfaces.
+    if [ "${1:-$NDI_IFACE}" = wnanndi0 ]; then
+        /usr/sbin/nft -f /usr/lib/wendy-nan.nft
+    fi
     create_ndi "${1:-$NDI_IFACE}"
     ;;
 ndi-remove)

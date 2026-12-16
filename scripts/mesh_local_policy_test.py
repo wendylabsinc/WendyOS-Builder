@@ -46,6 +46,13 @@ class PolicyTest(unittest.TestCase):
         agent = (ROOT / 'recipes-core/wendyos-agent/wendyos-agent_1.0.bb').read_text()
         self.assertRegex(agent, r'RDEPENDS:\$\{PN\}:append = " wendyos-mesh-policy"')
 
+    def test_nan_policy_install(self):
+        rules = self.root / 'usr/lib/wendy-nan.nft'
+        self.assertEqual(rules.read_bytes(), (RECIPE.parent / 'files/wendy-nan.nft').read_bytes())
+        unit = self.root / 'usr/lib/systemd/system/wendyos-agent.service.d/30-nan-firewall.conf'
+        self.assertIn('ExecStartPre=-/usr/sbin/nft -f /usr/lib/wendy-nan.nft', unit.read_text())
+        self.assertRegex(RECIPE.read_text(), r'RDEPENDS:.*\bnftables\b')
+
     def test_missing_each_required_component(self):
         for relative in ['usr/lib/sysctl.d/90-wendy-mesh.conf', 'usr/lib/udev/rules.d/90-wendy-mesh.rules',
                          'usr/lib/systemd/systemd-sysctl', 'usr/lib/systemd/system/systemd-sysctl.service',

@@ -1,0 +1,18 @@
+# Replace only our table in a single transaction. Match the name even when
+# the mesh NDI does not exist yet or has been recreated with a new ifindex.
+add table inet wendy_nan
+delete table inet wendy_nan
+table inet wendy_nan {
+    chain input {
+        type filter hook input priority -10; policy accept;
+        # SO_MARK on nanprovider's interface-bound QUIC sockets. Match the
+        # receiving socket directly, never a packet or conntrack mark.
+        iifname "wnanndi0" ip saddr 10.89.0.0/16 ip daddr 10.89.0.0/16 ip protocol udp socket mark 0x10000000 accept
+        iifname "wnanndi0" drop
+    }
+    chain forward {
+        type filter hook forward priority -10; policy accept;
+        iifname "wnanndi0" drop
+        oifname "wnanndi0" drop
+    }
+}
