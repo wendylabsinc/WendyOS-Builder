@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -250,6 +254,56 @@ func TestStagedUploadReportsTheUploadPath(t *testing.T) {
 	}
 	if got := <-stagedUploadAsync(context.Background(), nil, "", local+".missing", "dev", "1.2.3"); got.err == nil {
 		t.Fatal("missing local file: no error")
+	}
+}
+
+// The publisher's whole upload path under --stage-only must not reach the
+// bucket. Runs main in a child (it parses flags and calls log.Fatal) against a
+// fake GCS endpoint that records every request.
+func TestStageOnlyUploadsNothing(t *testing.T) {
+	const childEnv = "TEST_STAGE_ONLY_CHILD"
+	if os.Getenv(childEnv) != "" {
+		os.Args = append([]string{"publisher"}, strings.Split(os.Getenv(childEnv), "\n")...)
+		main()
+		return
+	}
+	var requests []string
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests = append(requests, r.Method+" "+r.URL.String())
+		mu.Unlock()
+		http.Error(w, "no requests expected", http.StatusTeapot)
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	image := filepath.Join(dir, "img.wic.zst")
+	bmap := filepath.Join(dir, "img.wic.bmap")
+	entry := filepath.Join(dir, "entry.json")
+	for _, f := range []string{image, bmap} {
+		if err := os.WriteFile(f, []byte(filepath.Base(f)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args := []string{"--device", "dev", "--version", "1.2.3", "--access-token", "test-token",
+		"--upload-only", "--stage-only", "--metadata-out", entry, "--file", image, "--bmap-file", bmap}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestStageOnlyUploadsNothing$")
+	cmd.Env = append(os.Environ(), childEnv+"="+strings.Join(args, "\n"),
+		"STORAGE_EMULATOR_HOST="+strings.TrimPrefix(server.URL, "http://"))
+	out, err := cmd.CombinedOutput()
+	if len(requests) != 0 {
+		t.Fatalf("--stage-only sent %d request(s) to the bucket: %v", len(requests), requests)
+	}
+	if err != nil {
+		t.Fatalf("publisher --stage-only failed: %v\n%s", err, out)
+	}
+	got, err := readManifestEntry(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.FilePath != "images/dev/1.2.3/img.wic.zst" || got.BmapPath != "images/dev/1.2.3/img.wic.bmap" {
+		t.Fatalf("staged entry paths: file %q, bmap %q", got.FilePath, got.BmapPath)
 	}
 }
 

@@ -220,7 +220,8 @@ with (Path(os.environ["TEST_ROOT"]) / "calls.jsonl").open("a") as f:
                 self.assertEqual(output, expected or "")
 
     def test_upload_replays_the_staged_publisher_arguments(self):
-        # The upload step must publish exactly what was staged and signed.
+        # The upload step must publish exactly what the stage step staged and
+        # the signing steps signed, and the token must never reach the file.
         self.executable("run/publisher", '''#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
@@ -229,18 +230,33 @@ with (Path(os.environ["TEST_ROOT"]) / "calls.jsonl").open("a") as f:
     f.write(json.dumps({"args": args}) + "\\n")
 Path(args[args.index("--metadata-out") + 1]).write_text(json.dumps({"device": "dev"}))
 ''')
+        (self.root / "wendyos/scripts").mkdir()
+        self.executable("wendyos/scripts/resolve-artifacts.sh", '''#!/bin/sh
+printf 'IMAGE_KIND=qcomflash-bundle\\nIMAGE_FILE="%s/a b-%s.tar"\\n' "$DEPLOY_DIR" "$STORAGE"
+echo FLASHPACK_REQUIRED=false PASS_STORAGE=true
+''')
         (self.root / "wendyos/.github").mkdir()
         self.write_json("wendyos/.github/device-artifacts.json", {"dev/sd": {"manifest_alias": "dev-alias"}})
-        staged = {}
-        for storage in ("nvme", "sd"):
-            entry = str(self.root / f"manifest-entry-dev-{storage}.json")
-            staged[storage] = ["--device", "dev", "--metadata-out", entry, "--file", "a b.wic"]
-            (self.root / f"run/publisher-args-{storage}").write_text("\0".join(staged[storage]) + "\0")
-        self.env.update(DEVICE="dev", MAP="nvme|b|m1 sd|b|m2", GITHUB_RUN_ID="9", GITHUB_RUN_ATTEMPT="2")
-        result, calls = self.run_step("Upload files and emit manifest entries")
+        self.env.update(DEVICE="dev", MAP="nvme|b|m1 sd|b|m2", IS_RELEASE="false",
+                        UPLOAD_VERSION="1.2.3", GITHUB_EVENT_NAME="push",
+                        GITHUB_RUN_ID="9", GITHUB_RUN_ATTEMPT="2")
+
+        result, staged = self.run_step("Compress files and stage manifest entries")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual([c["args"] for c in calls],
-                         [staged[s] + ["--access-token", "test-token"] for s in ("nvme", "sd")])
+        self.assertEqual(len(staged), 2)
+        for storage, call in zip(("nvme", "sd"), staged):
+            self.assertEqual(call["args"][-3:], ["--stage-only", "--access-token", "test-token"])
+            saved = (self.root / f"run/publisher-args-{storage}").read_text()
+            self.assertNotIn("--access-token", saved)
+            self.assertNotIn("test-token", saved)
+        (self.root / "calls.jsonl").unlink()
+
+        result, uploaded = self.run_step("Upload files and emit manifest entries")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([c["args"] for c in uploaded],
+                         [[a for a in c["args"] if a != "--stage-only"] for c in staged])
+        self.assertIn("--file", uploaded[1]["args"])
+        self.assertIn(str(self.root / "build/tmp/deploy/images/m2/a b-sd.tar"), uploaded[1]["args"])
         sd = json.loads((self.root / "manifest-entry-dev-sd.json").read_text())
         self.assertEqual(sd, {"device": "dev", "aliases": ["dev-alias"],
                               "build_run_id": "9", "build_run_attempt": "2"})
