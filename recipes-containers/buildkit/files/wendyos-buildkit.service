@@ -1,0 +1,22 @@
+[Unit]
+Description=BuildKit for the Wendy build-host role
+Documentation=https://github.com/moby/buildkit
+RequiresMountsFor=/data
+# Leave the host to a BuildKit that already serves this socket.
+ConditionPathExists=!/run/buildkit/buildkitd.sock
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/buildkitd --config /usr/share/wendyos/buildkitd.toml --addr unix:///run/buildkit/buildkitd.sock
+# Build steps run outside this unit's cgroup and would outlive it.
+ExecStop=-/bin/sh -c 'echo 1 > /sys/fs/cgroup/wendy-apps/buildkit/cgroup.kill'
+TimeoutStopSec=10
+Restart=always
+RestartSec=2
+# buildkitd exits 1 on a normal stop too.
+SuccessExitStatus=1
+RuntimeDirectory=buildkit
+# A killed buildkitd must not leave mounts in its cache.
+PrivateMounts=yes
+# Under memory pressure, kill a build before an app.
+OOMScoreAdjust=500
