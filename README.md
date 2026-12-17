@@ -223,6 +223,7 @@ To change a setting, add a line to `build/conf/local.conf`, for example
 | `WENDYOS_NVIDIA_DGPU` | `1` on x86 | Adds the NVIDIA GPU driver stack. |
 | `WENDYOS_BUILDKIT` | `1`; `0` on Pi 3, UNO Q and VMs | Adds BuildKit, so the device can be a build host. |
 | `WENDYOS_GAME_CONTROLLER` | `1` | Kernel support for game controllers ([details](docs/game-controller-support.md)). |
+| `WENDYOS_CAN` | `1` on Jetson, RPi and x86 | CAN bus support: USB-CAN adapter drivers and the CAN kernel modules, plus `can-utils` in debug images. |
 
 A few things to know:
 

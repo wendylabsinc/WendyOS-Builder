@@ -20,3 +20,7 @@ WENDYOS_QCOM_USB_PERIPHERAL_MODULES = " \
     CONFIG_SND_USB_AUDIO:kernel-module-snd-usb-audio \
     CONFIG_USB_VIDEO_CLASS:kernel-module-uvcvideo \
     "
+
+# SocketCAN off: no Qualcomm board we ship has an on-board CAN controller Linux
+# can drive. Turning it on later is this one line; the kernel side is wired.
+WENDYOS_CAN ?= "0"
