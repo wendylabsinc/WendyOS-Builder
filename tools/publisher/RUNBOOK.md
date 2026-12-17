@@ -96,6 +96,8 @@ This preserves the version's metadata (release date, changelog) but replaces the
 > build takes the version from the tag. Run it from `main`. It waits until the
 > previous release is `latest` on every board in the master manifest; to release
 > over one whose build failed for good, tick `abandon_unshipped`.
+> The GitHub release stays a draft until every board has the version, then the
+> build publishes it; publishing locks its files, so don't publish it by hand.
 
 For legacy `X.Y.Z-nightly` versions, after testing on devices:
 
