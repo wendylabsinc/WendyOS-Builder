@@ -216,8 +216,8 @@ type VersionMetadata struct {
 	QcomflashPath      string `json:"qcomflash_path,omitempty"`
 	QcomflashChecksum  string `json:"qcomflash_checksum,omitempty"`
 	QcomflashSizeBytes int64  `json:"qcomflash_size_bytes,omitempty"`
-	// SBOM is the image-level SPDX Software Bill of Materials bundle
-	// (.spdx.tar.zst from the create-spdx class). It describes the OS image
+	// SBOM is the image-level SPDX Software Bill of Materials (the image's
+	// .spdx.json from the create-spdx class). It describes the OS image
 	// contents and is not storage-specific, so a single top-level field
 	// (last writer wins across storage variants) is sufficient. Older CLIs
 	// ignore these unknown fields.
@@ -1194,7 +1194,7 @@ func main() {
 	recoveryFile := flag.String("recovery-file", "", "Optional recovery/tegraflash file path to upload")
 	flashpackFile := flag.String("flashpack-file", "", "Optional Jetson flashpack (.tar.zst) file path to upload")
 	bmapFile := flag.String("bmap-file", "", "Optional .bmap block-map file to upload alongside the OS image")
-	sbomFile := flag.String("sbom", "", "Optional SPDX SBOM bundle (.spdx.tar.zst) to upload alongside the OS image and record in the manifest")
+	sbomFile := flag.String("sbom", "", "Optional image SPDX SBOM (.spdx.json) to upload alongside the OS image and record in the manifest")
 	extensionFile := flag.String("extension-file", "", "Optional driver add-on .raw (systemd-sysext image) to upload and record in the manifest")
 	extensionName := flag.String("extension-name", "", "Driver add-on name = EXTENSION_NAME, the on-device <name>.raw (required with --extension-file)")
 	extensionVersion := flag.String("extension-version", "", "Driver add-on version")
@@ -1742,7 +1742,7 @@ func main() {
 			flashpackFileChan = processFileAsync(ctx, *flashpackFile, "flashpack")
 		}
 
-		// Process SBOM file if provided (already .spdx.tar.zst — not recompressed)
+		// Process SBOM file if provided (uploaded as-is, never compressed)
 		var sbomFileChan <-chan fileProcessResult
 		if *sbomFile != "" {
 			log.Info("Processing SBOM file...")

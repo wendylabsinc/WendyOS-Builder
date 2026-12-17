@@ -760,10 +760,11 @@ jobs:
             echo "::endgroup::"
           done
 
-      # Release builds enable create-spdx. Require each machine's bundle before
-      # publishing its image. Other builds stage any available files. No sudo:
-      # the self-hosted runner has no passwordless sudo, and in host-build mode
-      # the deploy tree is runner-owned. -L dereferences the versioned symlinks.
+      # Release builds enable create-spdx. Require each machine's image SBOM
+      # before publishing its image. Other builds stage any available files.
+      # No sudo: the self-hosted runner has no passwordless sudo, and in
+      # host-build mode the deploy tree is runner-owned. -L dereferences the
+      # versioned symlinks.
       - name: Stage SPDX SBOM artifacts
         id: sbom
         env:
@@ -774,26 +775,22 @@ jobs:
           STAGE="$GITHUB_WORKSPACE/sbom"
           mkdir -p "$STAGE"
           found=0
-          # One deploy dir per MACHINE; SBOM filenames embed the MACHINE. The
-          # upload step resolves each target's bundle from its own deploy dir, so
-          # no single 'bundle' output is emitted here. '*.spdx.json' also matches
-          # the '*.spdx.index.json' index, so the bundle + both JSON documents are
-          # captured by these two patterns.
+          # create-spdx is SPDX 3.0: each image deploys one <image>.spdx.json,
+          # as a timestamped file plus a stable link. The upload step picks each
+          # machine's image SBOM from its own deploy dir.
           for token in $BUILDS; do
             IFS='|' read -r board machine <<< "$token"
             DEPLOY_DIR="$GITHUB_WORKSPACE/build/tmp/deploy/images/$machine"
-            bundle_found=false
-            for pat in '*.spdx.tar.zst' '*.spdx.json'; do
-              while IFS= read -r -d '' f; do
-                cp -Lf "$f" "$STAGE/"
-                found=1
-                if [[ "$f" == *.spdx.tar.zst && -s "$f" ]]; then
-                  bundle_found=true
-                fi
-              done < <(find "$DEPLOY_DIR" -maxdepth 1 -name "$pat" -print0 2>/dev/null || true)
-            done
-            if [[ "$IS_RELEASE" == true && "$bundle_found" == false ]]; then
-              echo "::error::Missing non-empty SPDX SBOM bundle (*.spdx.tar.zst) for $board ($machine) in $DEPLOY_DIR"
+            image_sbom=false
+            while IFS= read -r -d '' f; do
+              cp -Lf "$f" "$STAGE/"
+              found=1
+              if [[ "${f##*/}" == "wendyos-image-${machine}"* && -s "$f" ]]; then
+                image_sbom=true
+              fi
+            done < <(find "$DEPLOY_DIR" -maxdepth 1 -name '*.spdx.json' -print0 2>/dev/null || true)
+            if [[ "$IS_RELEASE" == true && "$image_sbom" == false ]]; then
+              echo "::error::Missing non-empty SPDX SBOM (wendyos-image-${machine}*.spdx.json) for $board ($machine) in $DEPLOY_DIR"
               exit 1
             fi
           done
@@ -1164,11 +1161,13 @@ jobs:
               ARGS+=(--ota-update "$OTA_FILE")
             fi
 
-            # Attach the SPDX SBOM bundle for THIS machine, resolved from its own
-            # deploy dir (SBOM filenames embed the MACHINE). The publisher uploads
-            # it to GCS alongside the image (as-is: .zst is not recompressed) and
-            # records sbom_path/checksum/size in the manifest entry.
-            SBOM_FILE=$(find "$DEPLOY_DIR" -maxdepth 1 -name '*.spdx.tar.zst' -print -quit 2>/dev/null || true)
+            # Attach THIS machine's image SBOM to release images only; oe-core
+            # runs create-spdx on every build. Uploaded as-is, recorded as
+            # sbom_path/checksum/size in the manifest entry.
+            SBOM_FILE=""
+            if [[ "$IS_RELEASE" == true ]]; then
+              SBOM_FILE=$(find "$DEPLOY_DIR" -maxdepth 1 -name "wendyos-image-${MACHINE}*.spdx.json" -print -quit 2>/dev/null || true)
+            fi
             if [[ -n "$SBOM_FILE" && -f "$SBOM_FILE" ]]; then
               ARGS+=(--sbom "$SBOM_FILE")
             fi
