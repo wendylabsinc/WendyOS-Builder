@@ -66,6 +66,9 @@ type ManifestEntry struct {
 
 	// Devkit is carried through to the per-version manifest record verbatim.
 	Devkit *DevkitMetadata `json:"devkit,omitempty"`
+
+	// BuiltinDrivers names the driver add-ons bundled in this image.
+	BuiltinDrivers []string `json:"builtin_drivers,omitempty"`
 }
 
 func (e *ManifestEntry) validate() error {
@@ -149,5 +152,5 @@ func applyManifestEntry(ctx context.Context, logger *logrus.Entry, bucket *stora
 		entry.RecoveryPath, entry.RecoverySize, entry.RecoveryChecksum,
 		entry.FlashpackPath, entry.FlashpackSize, entry.FlashpackChecksum,
 		entry.SBOMPath, entry.SBOMSize, entry.SBOMChecksum,
-		entry.Extensions, entry.Devkit, entry.Storage, entry.Nightly, entry.Aliases...)
+		entry.Extensions, entry.Devkit, entry.BuiltinDrivers, entry.Storage, entry.Nightly, entry.Aliases...)
 }

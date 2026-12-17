@@ -141,6 +141,33 @@ type DevkitMetadata struct {
 	SizeBytes     int64  `json:"size_bytes"`
 }
 
+// mergeBuiltinDrivers keeps existing when incoming is nil: driver publishes and
+// apply-metadata calls carry no list and must not clear what the build recorded.
+func mergeBuiltinDrivers(existing, incoming []string) []string {
+	if incoming == nil {
+		return existing
+	}
+	return incoming
+}
+
+var builtinDriverName = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+
+// parseBuiltinDrivers splits the --builtin-drivers value; empty yields nil.
+func parseBuiltinDrivers(v string) ([]string, error) {
+	var names []string
+	for _, n := range strings.Split(v, ",") {
+		n = strings.TrimSpace(n)
+		if n == "" {
+			continue
+		}
+		if !builtinDriverName.MatchString(n) {
+			return nil, fmt.Errorf("invalid driver name %q", n)
+		}
+		names = append(names, n)
+	}
+	return names, nil
+}
+
 // mergeExtensions upserts incoming entries into existing, keyed by
 // (name, kernel_version), preserving previously-published drivers.
 func mergeExtensions(existing, incoming []ExtensionMetadata) []ExtensionMetadata {
@@ -271,6 +298,10 @@ type VersionMetadata struct {
 	// Devkit is the kernel devkit this version was built with; drivers.yml
 	// resolves it from here rather than reconstructing the filename.
 	Devkit *DevkitMetadata `json:"devkit,omitempty"`
+
+	// BuiltinDrivers names the driver add-ons bundled in this OS image; absent
+	// means none, which devices read as "an update must stage the driver".
+	BuiltinDrivers []string `json:"builtin_drivers,omitempty"`
 }
 
 // MasterManifest represents the top-level manifest
@@ -585,6 +616,20 @@ func uploadFileAsync(ctx context.Context, bucket *storage.BucketHandle, prefix, 
 		}
 	}()
 
+	return resultChan
+}
+
+// stagedUploadAsync stands in for uploadFileAsync under --stage-only: it
+// reports the object path and size the upload would produce, touching nothing.
+func stagedUploadAsync(_ context.Context, _ *storage.BucketHandle, prefix, localPath, deviceType, version string) <-chan uploadResult {
+	resultChan := make(chan uploadResult, 1)
+	info, err := os.Stat(localPath)
+	if err != nil {
+		resultChan <- uploadResult{err: fmt.Errorf("failed to stat local file: %w", err)}
+	} else {
+		resultChan <- uploadResult{path: imageObjectPath(prefix, deviceType, version, filepath.Base(localPath)), size: info.Size()}
+	}
+	close(resultChan)
 	return resultChan
 }
 
@@ -1165,6 +1210,7 @@ func main() {
 	masterManifestOnly := flag.Bool("master-manifest-only", false, "Only update the master manifest, skip upload and device manifest")
 	masterManifestBatch := flag.String("master-manifest-batch", "", "JSON array of device/version/nightly/stability updates to publish in one master manifest write; --pr selects the namespace")
 	uploadOnly := flag.Bool("upload-only", false, "Upload files without touching any manifest; requires --metadata-out (a serialised publish job applies the manifest writes later)")
+	stageOnly := flag.Bool("stage-only", false, "With --upload-only: compress and checksum, write the manifest entry with the object paths an upload would use, and upload nothing (CI signs the staged files before uploading them)")
 	metadataOut := flag.String("metadata-out", "", "Path to write the manifest-entry JSON produced by --upload-only")
 	applyMetadata := flag.String("apply-metadata", "", "Path to a manifest-entry JSON (from --upload-only); updates the device manifest from it without uploading")
 	listImages := flag.Bool("list", false, "List all images in the bucket")
@@ -1183,6 +1229,7 @@ func main() {
 	chip := flag.String("chip", "", "Chip type for firmware upload (e.g., esp32-s3)")
 	removeDevice := flag.Bool("remove-device", false, "Remove a device (or firmware chip with --firmware) and all its images/versions")
 	removeKeepFiles := flag.Bool("remove-keep-files", false, "When removing a device, keep uploaded files in the bucket (only remove from manifests)")
+	builtinDrivers := flag.String("builtin-drivers", "", "Comma-separated driver add-ons bundled in this image")
 	renameTo := flag.String("rename-to", "", "Rename a device (--device old --rename-to new) by moving all files and updating manifests")
 	pr := flag.Int("pr", 0, "Per-PR debug build: route uploads and manifests into pr/<N>/ instead of the shared release manifests")
 	uploadConcurrency := flag.Int("upload-concurrency", 16, "Maximum concurrent upload streams (composite parts + whole small files)")
@@ -1194,6 +1241,11 @@ func main() {
 	}
 	if *companionFile != "" && (!*firmware || *createDevice || *removeDevice || *listImages || *promote || *swap) {
 		log.Fatal("--companion-file requires a firmware upload")
+	}
+
+	builtinDriverNames, err := parseBuiltinDrivers(*builtinDrivers)
+	if err != nil {
+		log.WithError(err).Fatal("Invalid --builtin-drivers")
 	}
 
 	if *debug {
@@ -1380,6 +1432,9 @@ func main() {
 			if *updateOnly || *masterManifestOnly {
 				log.Fatal("--upload-only cannot be combined with --update-only or --master-manifest-only")
 			}
+		}
+		if *stageOnly && !*uploadOnly {
+			log.Fatal("--stage-only requires --upload-only")
 		}
 		if !*updateOnly && !*masterManifestOnly {
 			// A driver add-on is publishable on its own: it attaches to a version
@@ -1746,36 +1801,40 @@ func main() {
 
 		// Upload files in parallel
 		log.Info("Starting parallel uploads...")
+		upload := uploadFileAsync
+		if *stageOnly {
+			upload = stagedUploadAsync
+		}
 
 		var mainUploadChan <-chan uploadResult
 		if mainResult.compressedPath != "" {
-			mainUploadChan = uploadFileAsync(ctx, bucket, prefix, mainResult.compressedPath, *deviceType, *version)
+			mainUploadChan = upload(ctx, bucket, prefix, mainResult.compressedPath, *deviceType, *version)
 		}
 
 		var otaUpdateUploadChan <-chan uploadResult
 		if otaUpdateResult.compressedPath != "" {
-			otaUpdateUploadChan = uploadFileAsync(ctx, bucket, prefix, otaUpdateResult.compressedPath, *deviceType, *version)
+			otaUpdateUploadChan = upload(ctx, bucket, prefix, otaUpdateResult.compressedPath, *deviceType, *version)
 		}
 
 		var recoveryUploadChan <-chan uploadResult
 		if recoveryResult.compressedPath != "" && !recoveryDedup {
-			recoveryUploadChan = uploadFileAsync(ctx, bucket, prefix, recoveryResult.compressedPath, *deviceType, *version)
+			recoveryUploadChan = upload(ctx, bucket, prefix, recoveryResult.compressedPath, *deviceType, *version)
 		}
 
 		var flashpackUploadChan <-chan uploadResult
 		if flashpackResult.compressedPath != "" {
-			flashpackUploadChan = uploadFileAsync(ctx, bucket, prefix, flashpackResult.compressedPath, *deviceType, *version)
+			flashpackUploadChan = upload(ctx, bucket, prefix, flashpackResult.compressedPath, *deviceType, *version)
 		}
 
 		var sbomUploadChan <-chan uploadResult
 		if sbomResult.compressedPath != "" {
-			sbomUploadChan = uploadFileAsync(ctx, bucket, prefix, sbomResult.compressedPath, *deviceType, *version)
+			sbomUploadChan = upload(ctx, bucket, prefix, sbomResult.compressedPath, *deviceType, *version)
 		}
 
 		// bmap is a small XML file; upload it in parallel with the others.
 		var bmapUploadChan <-chan uploadResult
 		if *bmapFile != "" {
-			bmapUploadChan = uploadFileAsync(ctx, bucket, prefix, *bmapFile, *deviceType, *version)
+			bmapUploadChan = upload(ctx, bucket, prefix, *bmapFile, *deviceType, *version)
 		}
 
 		// Already squashfs-xz: upload verbatim, with sha256 over the exact bytes
@@ -1802,7 +1861,7 @@ func main() {
 			if linkErr := os.Symlink(absExt, linkPath); linkErr != nil {
 				log.WithError(linkErr).Fatal("Failed to stage extension upload")
 			}
-			extUploadChan = uploadFileAsync(ctx, bucket, prefix, linkPath, *deviceType, *version)
+			extUploadChan = upload(ctx, bucket, prefix, linkPath, *deviceType, *version)
 		}
 
 		// Already zstd: uploads verbatim, same as the .raw.
@@ -1815,7 +1874,7 @@ func main() {
 				log.WithError(sumErr).Fatal("Failed to checksum devkit file")
 			}
 			devkitChecksum = sum
-			devkitUploadChan = uploadFileAsync(ctx, bucket, prefix, *devkitFile, *deviceType, *version)
+			devkitUploadChan = upload(ctx, bucket, prefix, *devkitFile, *deviceType, *version)
 		}
 
 		// The seekable-zstd OS image now IS the main file (compressFile produced
@@ -1971,6 +2030,7 @@ func main() {
 				SBOMChecksum:      sbomResult.checksum,
 				Extensions:        extensions,
 				Devkit:            devkit,
+				BuiltinDrivers:    builtinDriverNames,
 			}
 			if err := writeManifestEntry(*metadataOut, entry); err != nil {
 				log.WithError(err).Fatal("Failed to write manifest entry")
@@ -1991,6 +2051,7 @@ func main() {
 			sbomUpload.path, sbomUpload.size, sbomResult.checksum,
 			extensions,
 			devkit,
+			builtinDriverNames,
 			*storage, *nightly, *stability, *notifyDiscord, *skipMasterManifest,
 		)
 	} else {
@@ -2065,7 +2126,7 @@ func main() {
 			recoverySize = recoveryAttrs.Size
 		}
 
-		updateManifests(ctx, bucket, prefix, *deviceType, *version, imagePath, attrs.Size, mainChecksum, "", "", "", 0, otaUpdatePath, otaUpdateSize, otaUpdateChecksum, recoveryPath, recoverySize, recoveryChecksum, "", 0, "", "", 0, "", nil, nil, *storage, *nightly, *stability, *notifyDiscord, *skipMasterManifest)
+		updateManifests(ctx, bucket, prefix, *deviceType, *version, imagePath, attrs.Size, mainChecksum, "", "", "", 0, otaUpdatePath, otaUpdateSize, otaUpdateChecksum, recoveryPath, recoverySize, recoveryChecksum, "", 0, "", "", 0, "", nil, nil, nil, *storage, *nightly, *stability, *notifyDiscord, *skipMasterManifest)
 	}
 }
 
@@ -2258,7 +2319,7 @@ func uploadFile(ctx context.Context, bucket *storage.BucketHandle, prefix, local
 	return destinationPath, nil
 }
 
-func updateManifests(ctx context.Context, bucket *storage.BucketHandle, prefix, deviceType, version, filePath string, fileSize int64, fileChecksum string, bmapPath string, zstPath, zstChecksum string, zstSize int64, otaUpdatePath string, otaUpdateSize int64, otaUpdateChecksum string, recoveryPath string, recoverySize int64, recoveryChecksum string, flashpackPath string, flashpackSize int64, flashpackChecksum string, sbomPath string, sbomSize int64, sbomChecksum string, extensions []ExtensionMetadata, devkit *DevkitMetadata, storage string, isNightly bool, stability string, notifyDiscord bool, skipMasterManifest bool) {
+func updateManifests(ctx context.Context, bucket *storage.BucketHandle, prefix, deviceType, version, filePath string, fileSize int64, fileChecksum string, bmapPath string, zstPath, zstChecksum string, zstSize int64, otaUpdatePath string, otaUpdateSize int64, otaUpdateChecksum string, recoveryPath string, recoverySize int64, recoveryChecksum string, flashpackPath string, flashpackSize int64, flashpackChecksum string, sbomPath string, sbomSize int64, sbomChecksum string, extensions []ExtensionMetadata, devkit *DevkitMetadata, builtinDrivers []string, storage string, isNightly bool, stability string, notifyDiscord bool, skipMasterManifest bool) {
 	logger := log.WithFields(logrus.Fields{
 		"device_type":     deviceType,
 		"version":         version,
@@ -2284,7 +2345,7 @@ func updateManifests(ctx context.Context, bucket *storage.BucketHandle, prefix, 
 
 	if skipMasterManifest {
 		logger.Info("Updating device manifest (master manifest will be updated by a separate publish job)")
-		if err := updateDeviceManifest(ctx, deviceLogger, bucket, prefix, deviceType, version, filePath, fileSize, fileChecksum, bmapPath, zstPath, zstChecksum, zstSize, otaUpdatePath, otaUpdateSize, otaUpdateChecksum, recoveryPath, recoverySize, recoveryChecksum, flashpackPath, flashpackSize, flashpackChecksum, sbomPath, sbomSize, sbomChecksum, extensions, devkit, storage, isNightly); err != nil {
+		if err := updateDeviceManifest(ctx, deviceLogger, bucket, prefix, deviceType, version, filePath, fileSize, fileChecksum, bmapPath, zstPath, zstChecksum, zstSize, otaUpdatePath, otaUpdateSize, otaUpdateChecksum, recoveryPath, recoverySize, recoveryChecksum, flashpackPath, flashpackSize, flashpackChecksum, sbomPath, sbomSize, sbomChecksum, extensions, devkit, builtinDrivers, storage, isNightly); err != nil {
 			logger.WithError(err).Fatal("Failed to update device manifest")
 		}
 	} else {
@@ -2306,7 +2367,7 @@ func updateManifests(ctx context.Context, bucket *storage.BucketHandle, prefix, 
 
 		go func() {
 			defer wg.Done()
-			deviceErrChan <- updateDeviceManifest(ctx, deviceLogger, bucket, prefix, deviceType, version, filePath, fileSize, fileChecksum, bmapPath, zstPath, zstChecksum, zstSize, otaUpdatePath, otaUpdateSize, otaUpdateChecksum, recoveryPath, recoverySize, recoveryChecksum, flashpackPath, flashpackSize, flashpackChecksum, sbomPath, sbomSize, sbomChecksum, extensions, devkit, storage, isNightly)
+			deviceErrChan <- updateDeviceManifest(ctx, deviceLogger, bucket, prefix, deviceType, version, filePath, fileSize, fileChecksum, bmapPath, zstPath, zstChecksum, zstSize, otaUpdatePath, otaUpdateSize, otaUpdateChecksum, recoveryPath, recoverySize, recoveryChecksum, flashpackPath, flashpackSize, flashpackChecksum, sbomPath, sbomSize, sbomChecksum, extensions, devkit, builtinDrivers, storage, isNightly)
 		}()
 
 		go func() {
@@ -2740,7 +2801,7 @@ func validateRecoveryPromotion(deviceType string, source VersionMetadata, paths 
 	return nil
 }
 
-func updateDeviceManifest(ctx context.Context, logger *logrus.Entry, bucket *storage.BucketHandle, prefix, deviceType, version, filePath string, fileSize int64, fileChecksum string, bmapPath string, zstPath, zstChecksum string, zstSize int64, otaUpdatePath string, otaUpdateSize int64, otaUpdateChecksum string, recoveryPath string, recoverySize int64, recoveryChecksum string, flashpackPath string, flashpackSize int64, flashpackChecksum string, sbomPath string, sbomSize int64, sbomChecksum string, extensions []ExtensionMetadata, devkit *DevkitMetadata, storageType string, isNightly bool, aliases ...string) error {
+func updateDeviceManifest(ctx context.Context, logger *logrus.Entry, bucket *storage.BucketHandle, prefix, deviceType, version, filePath string, fileSize int64, fileChecksum string, bmapPath string, zstPath, zstChecksum string, zstSize int64, otaUpdatePath string, otaUpdateSize int64, otaUpdateChecksum string, recoveryPath string, recoverySize int64, recoveryChecksum string, flashpackPath string, flashpackSize int64, flashpackChecksum string, sbomPath string, sbomSize int64, sbomChecksum string, extensions []ExtensionMetadata, devkit *DevkitMetadata, builtinDrivers []string, storageType string, isNightly bool, aliases ...string) error {
 	var published VersionMetadata
 	err := updateVersionMetadata(ctx, logger, bucket, prefix, deviceType, version, isNightly, func(versionMetadata VersionMetadata) (VersionMetadata, error) {
 		// Update release date
@@ -2895,6 +2956,8 @@ func updateDeviceManifest(ctx context.Context, logger *logrus.Entry, bucket *sto
 				"devkit_kernel":  devkit.KernelVersion,
 			}).Info("Updating devkit metadata")
 		}
+
+		versionMetadata.BuiltinDrivers = mergeBuiltinDrivers(versionMetadata.BuiltinDrivers, builtinDrivers)
 
 		// Extensions count: an add-on publish updates a version that already
 		// exists, so requiring an OS artifact here would reject it.
@@ -3485,7 +3548,8 @@ func promoteNightlyToStable(ctx context.Context, bucket *storage.BucketHandle, p
 
 		// Carried, not rebuilt: a promoted version keeps the add-ons published
 		// against its kernel. Paths still reference the source version's objects.
-		Extensions: sourceVersionMeta.Extensions,
+		Extensions:     sourceVersionMeta.Extensions,
+		BuiltinDrivers: sourceVersionMeta.BuiltinDrivers,
 	}
 	applyPromotedRecoveryFields(&stableVersionMeta, sourceVersionMeta, promotionRecoveryPaths)
 
@@ -3783,7 +3847,8 @@ func swapImageFile(ctx context.Context, bucket *storage.BucketHandle, prefix, de
 		SDRootfsOnlyZstSizeBytes:   existingVersion.SDRootfsOnlyZstSizeBytes,
 
 		// Per-version artifacts, unaffected by swapping the image.
-		Extensions: existingVersion.Extensions,
+		Extensions:     existingVersion.Extensions,
+		BuiltinDrivers: existingVersion.BuiltinDrivers,
 	}
 
 	// Recovery: use new if provided, otherwise preserve existing

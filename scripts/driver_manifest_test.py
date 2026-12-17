@@ -25,8 +25,12 @@ class DriverManifestTests(unittest.TestCase):
     def firmware(self, path, **overrides):
         entry = dict(path=path, sha256="0" * 64, url="https://fixture.invalid/firmware")
         entry.update(overrides)
-        return self.validate("build-driver.sh", 'FIRMWARE=$(python3 - "$MANIFEST" <<\'PY\'\n',
-                             {"firmware": [entry]})
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "driver.json"
+            path.write_text(json.dumps({"firmware": [entry]}))
+            return subprocess.run(["python3", str(ROOT / "scripts" / "driver_inputs.py"),
+                                   "firmware", str(path)], text=True, capture_output=True,
+                                  check=False)
 
     def test_nul_cannot_become_parent_directory_in_bash(self):
         for path in [".\0./outside", "intel/.\0./.\0./outside", "safe\0name"]:

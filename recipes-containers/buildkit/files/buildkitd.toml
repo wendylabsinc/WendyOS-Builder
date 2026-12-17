@@ -1,0 +1,16 @@
+# The agent empties this directory when the device changes owner.
+root = "/data/wendyos-buildkit"
+
+[worker.oci]
+  # Bridge mode turns on IP forwarding and conflicts with the agent's firewall.
+  networkMode = "host"
+  # Share the agent's memory limit for apps.
+  defaultCgroupParent = "wendy-apps"
+  gc = true
+  reservedSpace = "2GB"
+  maxUsedSpace = "20GB"
+  # Above the free space the CLI requires, so the cache alone cannot block builds.
+  minFreeSpace = "12GB"
+
+[worker.containerd]
+  enabled = false

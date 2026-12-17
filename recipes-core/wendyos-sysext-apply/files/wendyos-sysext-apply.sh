@@ -1,5 +1,5 @@
 #!/bin/sh
-# Merge WendyOS driver add-ons stored on /data onto the running system.
+# Merge WendyOS driver add-ons (on /data or bundled) onto the running system.
 #
 # Each image merges only metadata and an inert private payload. Mutable mode supplies the
 # writable /usr layer where eligible payloads are linked into the live module, firmware,
@@ -19,6 +19,10 @@ SUBJECT="${1:-}"
 
 STORE=/data/extensions
 ENABLED="$STORE/enabled"
+DISABLED="$STORE/disabled"
+# Not under /usr: a merged image's backing file must sit outside the overlaid
+# hierarchy, or each refresh pins the previous merge (loop device + upper layer).
+BUILTIN=/opt/wendyos/builtin-drivers
 RUNDIR=/run/extensions
 KVER="$(uname -r)"
 # Shipped inside the add-on image, so these resolve only once it is merged.
@@ -36,18 +40,101 @@ if [ -z "${WENDYOS_SYSEXT_APPLY_LOCKED:-}" ] && command -v flock >/dev/null 2>&1
     exec flock /run/wendyos-sysext-apply.lock "$0" "$@"
 fi
 
+# A udev-started run for a card that enumerated after the boot apply. Checked under the
+# lock so it cannot race that apply; an active or disabled add-on is left untouched.
+if [ "${1:-}" = "--late" ]; then
+    SUBJECT="${2:-}"
+    case "$SUBJECT" in ''|*[!A-Za-z0-9_.-]*) echo "wendyos-sysext-apply: invalid package name '$SUBJECT'" >&2; exit 1 ;; esac
+    [ ! -e "$STATEDIR/$SUBJECT/files" ] || exit 0
+    # The marker only withholds the bundled copy; a staged /data copy still activates.
+    if [ -e "$DISABLED/$SUBJECT" ]; then
+        staged=0
+        for f in "$ENABLED/$KVER/$SUBJECT.raw" "$ENABLED/any/$SUBJECT.raw" "$ENABLED/$SUBJECT.raw"; do
+            [ -e "$f" ] && staged=1
+        done
+        [ "$staged" = 1 ] || exit 0
+    fi
+fi
+
 # Restrict to /usr. The default set also covers /opt, where an ephemeral layer would
 # discard runtime writes to /opt/wendy and /opt/containerd on unmerge.
 SYSTEMD_SYSEXT_HIERARCHIES=/usr
 export SYSTEMD_SYSEXT_HIERARCHIES
 
+# Accept either a PCI bus entry or a network interface's device link. Keep
+# scratch variables in a subshell so callers retain their activation state.
+pci_id_of() (
+    [ -f "$1/vendor" ] && [ -f "$1/device" ] || return 1
+    IFS= read -r vendor < "$1/vendor" || return 1
+    IFS= read -r device < "$1/device" || return 1
+    printf '%s:%s' "${vendor#0x}" "${device#0x}" | tr 'A-F' 'a-f'
+)
+
+pci_device_present() {
+    wanted=$1
+    for device_path in /sys/bus/pci/devices/*; do
+        present=$(pci_id_of "$device_path") || continue
+        [ "$present" = "$wanted" ] && return 0
+    done
+    return 1
+}
+
+# Bundled copies are eligible only for a present card, so a board without it never
+# merges. Sidecar grammar: at most 4096 bytes and 32 lines, `version <token>` once,
+# at least one `pci <vvvv:dddd>`, nothing else.
+builtin_eligible() (
+    name=$1
+    sidecar="$BUILTIN/$name.conf"
+    [ -f "$BUILTIN/$name.raw" ] && [ -f "$sidecar" ] || return 1
+    [ ! -e "$DISABLED/$name" ] || return 1
+    bad=0
+    bytes=$(wc -c < "$sidecar") || bytes=4097
+    [ "$bytes" -le 4096 ] || bad=1
+    lines=0
+    versions=0
+    pcis=0
+    matched=0
+    while [ "$bad" = 0 ] && { read -r directive value extra || [ -n "${directive:-}${value:-}${extra:-}" ]; }; do
+        lines=$((lines+1))
+        [ "$lines" -le 32 ] || { bad=1; break; }
+        case "${directive:-}" in
+            ''|\#*) continue ;;
+            version)
+                versions=$((versions+1))
+                case "${value:-}" in ''|*[!A-Za-z0-9._+~-]*) bad=1 ;; esac
+                [ "$versions" -le 1 ] && [ -z "${extra:-}" ] || bad=1
+                ;;
+            pci)
+                case "${value:-}" in
+                    [0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]) ;;
+                    *) bad=1; continue ;;
+                esac
+                [ -z "${extra:-}" ] || { bad=1; continue; }
+                pcis=$((pcis+1))
+                id=$(printf '%s' "$value" | tr 'A-F' 'a-f')
+                pci_device_present "$id" && matched=1
+                ;;
+            *) bad=1 ;;
+        esac
+    done < "$sidecar"
+    if [ "$bad" != 0 ] || [ "$pcis" = 0 ]; then
+        echo "wendyos-sysext-apply: malformed builtin sidecar for $name" >&2
+        return 1
+    fi
+    [ "$matched" = 1 ]
+)
+
 # Buckets, in precedence order: this kernel, then add-ons pinning none, then the
 # pre-keyed flat layout (this script runs long before the agent that migrates it).
+# The bundled copy is the lowest bucket: any /data copy wins over it.
 # Keying by kernel is what lets a rebuild be staged before the OTA that needs it,
 # and lets a rollback still find the copy built for the slot it returns to.
 has_images() {
     for f in "$ENABLED/$KVER"/*.raw "$ENABLED/any"/*.raw "$ENABLED"/*.raw; do
         [ -e "$f" ] && return 0
+    done
+    for f in "$BUILTIN"/*.raw; do
+        [ -e "$f" ] && builtin_eligible "$(basename "$f" .raw)" && return 0
     done
     return 1
 }
@@ -84,6 +171,13 @@ for raw in "$ENABLED/$KVER"/*.raw "$ENABLED/any"/*.raw "$ENABLED"/*.raw; do
     # First wins: -sf would let a later bucket override the kernel-specific copy.
     link="$RUNDIR/$(basename "$raw")"
     [ -e "$link" ] || ln -s "$raw" "$link"
+done
+# Lowest precedence: a /data copy of the same name always wins.
+for raw in "$BUILTIN"/*.raw; do
+    [ -e "$raw" ] || continue
+    name=$(basename "$raw" .raw)
+    [ -e "$RUNDIR/$name.raw" ] && continue
+    builtin_eligible "$name" && ln -s "$raw" "$RUNDIR/$name.raw"
 done
 
 if [ -n "$SUBJECT" ] && [ ! -e "$RUNDIR/$SUBJECT.raw" ]; then
@@ -217,24 +311,6 @@ valid_service_name() {
 
 module_sysname() {
     printf '%s' "$1" | tr '-' '_'
-}
-
-# Accept either a PCI bus entry or a network interface's device link. Keep
-# scratch variables in a subshell so callers retain their activation state.
-pci_id_of() (
-    [ -f "$1/vendor" ] && [ -f "$1/device" ] || return 1
-    IFS= read -r vendor < "$1/vendor" || return 1
-    IFS= read -r device < "$1/device" || return 1
-    printf '%s:%s' "${vendor#0x}" "${device#0x}" | tr 'A-F' 'a-f'
-)
-
-pci_device_present() {
-    wanted=$1
-    for device_path in /sys/bus/pci/devices/*; do
-        present=$(pci_id_of "$device_path") || continue
-        [ "$present" = "$wanted" ] && return 0
-    done
-    return 1
 }
 
 # Claims cover every resource a package would expose. Module names use the kernel's
