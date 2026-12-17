@@ -10,6 +10,13 @@ table inet wendy_nan {
         iifname "wnanndi0" ip saddr 10.89.0.0/16 ip daddr 10.89.0.0/16 ip protocol udp socket mark 0x10000000 accept
         iifname "wnanndi0" drop
     }
+    chain output {
+        type filter hook output priority -10; policy accept;
+        # Only that socket may send: no mDNS, ICMP or IPv6 to an unauthenticated
+        # radio peer. ARP is not filtered here; the image sets all.arp_ignore=1.
+        oifname "wnanndi0" ip saddr 10.89.0.0/16 ip daddr 10.89.0.0/16 ip protocol udp socket mark 0x10000000 accept
+        oifname "wnanndi0" drop
+    }
     chain forward {
         type filter hook forward priority -10; policy accept;
         iifname "wnanndi0" drop
