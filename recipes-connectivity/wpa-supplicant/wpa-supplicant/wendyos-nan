@@ -12,6 +12,8 @@ SYSTEMCTL=${WENDYOS_NAN_SYSTEMCTL:-/usr/bin/systemctl}
 RUNTIME_DIR=${WENDYOS_NAN_RUNTIME_DIR:-/run/wendyos-nan}
 WIPHY_DIR=${WENDYOS_NAN_WIPHY_DIR:-/sys/class/ieee80211}
 P2P_RESTORE_MARKER=$RUNTIME_DIR/p2p-interfaces
+NFT=${WENDYOS_NAN_NFT:-/usr/sbin/nft}
+SYSCTL_NET=${WENDYOS_NAN_SYSCTL_NET_DIR:-/proc/sys/net}
 
 usage() {
     cat >&2 <<EOF
@@ -31,7 +33,7 @@ Commands:
   schedule-default              Configure a portable 2.4 GHz NDP schedule if none is active
   schedule <arguments...>       Run wpa_cli nan_sched_config_map
   mesh-ndi-create               Apply mesh firewall and create wnanndi0
-  ndi-create [interface]        Create a NAN data interface (default: ndi0)
+  ndi-create [interface]        Create a NAN data interface (default: ndi0), not wnanndi0
   ndi-remove [interface]        Remove a NAN data interface
   ndp-request <arguments...>    Request a NAN data path
   ndp-respond <arguments...>    Accept or reject a NAN data path request
@@ -527,18 +529,24 @@ schedule)
     [ "$#" -gt 0 ] || usage
     expect_ok iface_cli nan_sched_config_map "$@"
     ;;
-mesh-ndi-create|ndi-create)
+mesh-ndi-create)
+    [ "$#" -eq 0 ] || usage
+    lock_lifecycle
+    # set -e: no wnanndi0 without its firewall. Its carrier waits for the first
+    # data path, so IPv6 is off before the interface carries anything.
+    "$NFT" -f /usr/lib/wendy-nan.nft
+    create_ndi wnanndi0
+    echo 1 >"$SYSCTL_NET/ipv6/conf/wnanndi0/disable_ipv6"
+    ;;
+ndi-create)
     [ "$#" -le 1 ] || usage
-    if [ "$command" = mesh-ndi-create ]; then
-        [ "$#" -eq 0 ] || usage
-        set -- wnanndi0
+    # Agents that create wnanndi0 this way do not mark their sockets, so the
+    # firewall would silently drop all their traffic. Fail visibly instead.
+    if [ "${1:-$NDI_IFACE}" = wnanndi0 ]; then
+        echo "wnanndi0 must be created with mesh-ndi-create; update the agent" >&2
+        exit 1
     fi
     lock_lifecycle
-    # Older agents use ndi-create directly. Require the same protection
-    # there, without changing the policy for app-owned interfaces.
-    if [ "${1:-$NDI_IFACE}" = wnanndi0 ]; then
-        /usr/sbin/nft -f /usr/lib/wendy-nan.nft
-    fi
     create_ndi "${1:-$NDI_IFACE}"
     ;;
 ndi-remove)

@@ -13,8 +13,9 @@ The helper is an OS dependency of the agent features later in the mesh stack.
 It packages radio selection, interface creation, locking and failure cleanup
 into operations that both agent callers can reuse:
 
-- The NAN mesh carrier calls `status`, `start`, `schedule-default`, `ndi-create`,
-  `ndi-remove` and `stop` to bring up its connection path and recover from failures.
+- The NAN mesh carrier calls `status`, `start`, `schedule-default`,
+  `mesh-ndi-create`, `ndi-remove` and `stop` to bring up its connection path and
+  recover from failures.
 - The `nan` app entitlement calls `start` and `ndi-create` when preparing an
   app, then `ndi-remove` when releasing that app's data interface.
 
@@ -26,7 +27,11 @@ also available for manual testing and diagnostics.
 The service drop-in adds the global control socket used for interface management
 while retaining the D-Bus interface used by NetworkManager. The helper does not
 assign IP addresses, implement routing or decide which app owns a session;
-those responsibilities remain with its callers.
+those responsibilities remain with its callers. The one exception is the mesh
+interface `wnanndi0`: `mesh-ndi-create` loads its `wendy_nan` firewall first,
+then turns off IPv6 on it.
+`ndi-create` refuses that name, because callers that use it do not mark their
+sockets for the firewall.
 
 ## Lifecycle and manual use
 

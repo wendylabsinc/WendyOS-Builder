@@ -111,9 +111,12 @@ class LifecycleTest(unittest.TestCase):
                         WENDYOS_NAN_GLOBAL_CTRL=str(self.root / 'global'),
                         WENDYOS_NAN_WPA_CLI=str(self.root / 'wpa_cli'),
                         WENDYOS_NAN_SYSTEMCTL=str(self.root / 'systemctl'),
+                        WENDYOS_NAN_NFT=str(self.root / 'nft'),
+                        WENDYOS_NAN_SYSCTL_NET_DIR=str(self.root / 'sysctl-net'),
                         PATH=str(self.root) + ':' + os.environ['PATH'])
         self.write_executable('wpa_cli', '#!/bin/sh\nexec python3 ' + str(Path(__file__).resolve()) + ' --mock "$@"\n')
         self.write_executable('systemctl', '#!/bin/sh\nprintf "%s\\n" "$*" >> "$MOCK_ROOT/systemctl.log"\n')
+        self.write_executable('nft', '#!/bin/sh\nprintf "%s\\n" "$*" >> "$MOCK_ROOT/nft.log"\n')
         # Reports entry before real flock, so the test can release the first
         # caller only after the second has attempted its transaction.
         self.write_executable('flock', '#!/bin/sh\ntouch "$MOCK_ROOT/${ACTOR:-single}-lock-wait"\nexec ' + shutil.which('flock') + ' "$@"\n')
@@ -220,13 +223,14 @@ class LifecycleTest(unittest.TestCase):
         with (runtime / 'lifecycle.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             pending = []
-            for args in [('start',), ('stop',), ('restore-p2p',),
+            for args in [('start',), ('stop',), ('restore-p2p',), ('mesh-ndi-create',),
                          ('ndi-create', 'app-ndi'), ('ndi-remove', 'foreign-ndi')]:
                 name = args[0]
                 pending.append(self.start(*args, ACTOR=name))
                 wait_for(lambda: (self.root / (name + '-lock-wait')).exists())
             self.assertEqual(self.state()['calls'], [])
             self.assertFalse((self.root / 'systemctl.log').exists())
+            self.assertFalse((self.root / 'nft.log').exists())
             for args in [('status',), ('events',), ('publish', 'service_name=test'),
                          ('ndp-terminate', 'ndp_id=1')]:
                 self.succeeds(self.start(*args))

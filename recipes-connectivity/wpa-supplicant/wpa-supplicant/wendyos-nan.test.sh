@@ -68,4 +68,86 @@ assert_last '-p /ctrl -i nan0 nan_ndp_response accept ndp_id=4 ndi=ndi0'
 "$HELPER" ndp-terminate ndp_id=4 >/dev/null
 assert_last '-p /ctrl -i nan0 nan_ndp_terminate ndp_id=4'
 
+# The mesh interface: firewall first, then the interface, then no IPv6.
+NFT_MOCK=$TEST_DIR/nft
+cat >"$NFT_MOCK" <<'EOF'
+#!/bin/sh
+printf 'nft %s\n' "$*" >>"$WENDYOS_NAN_TEST_LOG"
+[ -z "${WENDYOS_NAN_TEST_NFT_FAIL:-}" ]
+EOF
+chmod +x "$NFT_MOCK"
+export WENDYOS_NAN_NFT="$NFT_MOCK"
+SYSCTL_NET=$TEST_DIR/sysctl-net
+export WENDYOS_NAN_SYSCTL_NET_DIR="$SYSCTL_NET"
+
+reset_mesh() {
+    : >"$LOG"
+    rm -rf "$SYSCTL_NET"
+    mkdir -p "$SYSCTL_NET/ipv6/conf/wnanndi0"
+    printf '0\n' >"$SYSCTL_NET/ipv6/conf/wnanndi0/disable_ipv6"
+}
+
+assert_ipv6_disabled() {
+    got=$(cat "$SYSCTL_NET/ipv6/conf/wnanndi0/disable_ipv6")
+    if [ "$got" != "$1" ]; then
+        printf 'disable_ipv6: got %s, want %s\n' "$got" "$1" >&2
+        exit 1
+    fi
+}
+
+assert_fails() {
+    if "$@" >/dev/null 2>"$TEST_DIR/stderr"; then
+        printf 'expected failure: %s\n' "$*" >&2
+        exit 1
+    fi
+}
+
+assert_log_empty() {
+    if [ -s "$LOG" ]; then
+        printf 'expected no commands, got:\n' >&2
+        cat "$LOG" >&2
+        exit 1
+    fi
+}
+
+reset_mesh
+"$HELPER" mesh-ndi-create >/dev/null
+first=$(head -n 1 "$LOG")
+[ "$first" = 'nft -f /usr/lib/wendy-nan.nft' ] || {
+    printf 'first command: %s\n' "$first" >&2
+    exit 1
+}
+assert_last '-g /ctrl/global interface_add wnanndi0  nl80211 /ctrl   create nan_data  nan0'
+assert_ipv6_disabled 1
+
+# A failed firewall transaction must not leave an unprotected interface.
+reset_mesh
+assert_fails env WENDYOS_NAN_TEST_NFT_FAIL=1 "$HELPER" mesh-ndi-create
+assert_last 'nft -f /usr/lib/wendy-nan.nft'
+assert_ipv6_disabled 0
+
+# Without IPv6 control for the new interface, the helper fails closed.
+reset_mesh
+rm -r "$SYSCTL_NET/ipv6/conf/wnanndi0"
+assert_fails "$HELPER" mesh-ndi-create
+
+# Older agents create the mesh interface with ndi-create; they do not mark
+# their sockets, so the firewall would drop every packet. Refuse loudly.
+reset_mesh
+assert_fails "$HELPER" ndi-create wnanndi0
+assert_log_empty
+grep -q 'mesh-ndi-create' "$TEST_DIR/stderr"
+reset_mesh
+assert_fails env WENDYOS_NAN_NDI_IFACE=wnanndi0 "$HELPER" ndi-create
+assert_log_empty
+
+# Other data interfaces keep their behaviour and get no mesh firewall.
+reset_mesh
+"$HELPER" ndi-create ndp-test >/dev/null
+assert_last '-g /ctrl/global interface_add ndp-test  nl80211 /ctrl   create nan_data  nan0'
+if grep -q '^nft ' "$LOG"; then
+    printf 'ndi-create ndp-test ran nft\n' >&2
+    exit 1
+fi
+
 printf 'wendyos-nan tests passed\n'
