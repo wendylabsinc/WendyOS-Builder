@@ -111,7 +111,8 @@ class MeshLocalContractTest(unittest.TestCase):
         data = Data()
         exec(textwrap.dedent(body), {'d': data})
         self.assertEqual(data.values['RRECOMMENDS:packagegroup-wendyos-kernel'].split(),
-                         ['kernel-module-dummy', 'kernel-module-ipv6', 'kernel-module-tun',
+                         ['kernel-module-nf-tables', 'kernel-module-nft-socket',
+                          'kernel-module-dummy', 'kernel-module-ipv6', 'kernel-module-tun',
                           'kernel-module-xt-redirect', 'kernel-module-xt-tproxy',
                           'kernel-module-nf-tproxy-ipv4'])
 

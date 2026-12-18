@@ -45,6 +45,7 @@ on:
       - 'meta-arduino-extensions/recipes-kernel/linux/**'
       - 'scripts/check_mesh_local_policy.py'
       - 'scripts/mesh_local_policy_test.py'
+      - 'scripts/wendy_nan_firewall_test.py'
       - 'classes/mesh-local-policy-check.bbclass'
       - 'recipes-core/wendyos-mesh-policy/**'
       - 'recipes-core/wendyos-agent/wendyos-agent_1.0.bb'
@@ -209,6 +210,7 @@ on:
       - 'meta-arduino-extensions/recipes-kernel/linux/**'
       - 'scripts/check_mesh_local_policy.py'
       - 'scripts/mesh_local_policy_test.py'
+      - 'scripts/wendy_nan_firewall_test.py'
       - 'classes/mesh-local-policy-check.bbclass'
       - 'recipes-core/wendyos-mesh-policy/**'
       - 'recipes-core/wendyos-agent/wendyos-agent_1.0.bb'
@@ -592,6 +594,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y systemd udev
           sudo env WENDY_TEST_SYSTEMD_POLICY=1 python3 -m unittest scripts/mesh_local_policy_test.py -v
+
+      # Loads the real wendy-nan.nft in throwaway network namespaces and checks
+      # each direction with marked and unmarked sockets.
+      - name: Test the Wi-Fi Aware mesh firewall
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nftables
+          sudo env WENDY_TEST_NAN_FIREWALL=1 python3 -m unittest scripts/wendy_nan_firewall_test.py -v
 
       - name: Run mesh kernel image acceptance tests
         run: python3 -m unittest scripts/check_mesh_kernel_support_test.py scripts/mesh_local_contract_test.py
