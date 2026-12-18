@@ -25,3 +25,7 @@ require recipes-kernel/linux/mesh-local.inc
 require recipes-kernel/linux/mesh-internet.inc
 require recipes-kernel/linux/cve-2026-98432.inc
 require recipes-kernel/linux/bluetooth-serdev.inc
+
+# SocketCAN: the shared CAN fragment. It also pins CONFIG_SPI, which the x86
+# config does not enable.
+require ${@'recipes-kernel/linux/can.inc' if d.getVar('WENDYOS_CAN') == '1' else ''}

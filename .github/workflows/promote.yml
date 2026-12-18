@@ -121,6 +121,12 @@ jobs:
             echo "::error::$SOURCE_NIGHTLY predates releasing by tag; promote a newer nightly"
             exit 1
           fi
+          # The build runs the tagged commit's build.yml, which has to publish the
+          # draft release created below.
+          if ! git show "${SHA}:.github/workflows/build.yml" | grep -F -- '--draft=false' >/dev/null; then
+            echo "::error::$SOURCE_NIGHTLY would leave its GitHub release a draft; promote a newer nightly"
+            exit 1
+          fi
 
           # Only reviewed code: a manual build of any ref also makes a nightly
           # tag, so the commit must be on main and contain main's last release.
@@ -237,6 +243,8 @@ jobs:
             git push origin "$TAG"
           fi
 
+      # A draft, because publishing locks its files: build.yml adds the SBOMs and
+      # publishes it once every board has the version.
       - name: Create GitHub release
         id: create_release
         env:
@@ -250,7 +258,8 @@ jobs:
             gh release create "$TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --title "WendyOS $TAG" \
-              --generate-notes
+              --generate-notes \
+              --draft
             echo "created=true" >> "$GITHUB_OUTPUT"
           fi
 
