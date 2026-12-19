@@ -7,6 +7,7 @@ inherit packagegroup
 # ss(8) for socket/port inspection
 # getent(1) for NSS/DNS lookups
 # systemd-analyze(1) for boot timing and unit ordering
+# nfs-utils-mount for mount.nfs(8) only: the full nfs-utils runs an NFS server
 SUMMARY:${PN} = "Debugging package group"
 RDEPENDS:${PN} = " \
     ${@oe.utils.ifelse( \
@@ -18,7 +19,7 @@ RDEPENDS:${PN} = " \
             gperftools \
             bash \
             rt-tests \
-            nfs-utils \
+            nfs-utils-mount \
             procps \
             sysstat \
             ldd \
