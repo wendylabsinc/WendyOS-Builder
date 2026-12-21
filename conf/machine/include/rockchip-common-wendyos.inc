@@ -41,6 +41,8 @@ MACHINE_EXTRA_RRECOMMENDS += "kernel-modules"
 UBOOT_EXTLINUX = "0"
 MACHINE_ESSENTIAL_EXTRA_RDEPENDS:remove = "u-boot-extlinux"
 WKS_FILE = "rockchip-wendy-ab.wks"
+WENDYOS_BOOT_PARTNAME = "boot"
+
 # A family-specific name, so U-Boot never sources a Pi card's boot.scr. Also
 # spelled out in wendyos-boot.cfg.
 WENDYOS_ROCKCHIP_BOOT_SCRIPT = "wendyos-rockchip.scr"

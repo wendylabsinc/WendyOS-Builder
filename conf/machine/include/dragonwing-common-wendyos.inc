@@ -35,6 +35,7 @@ PREFERRED_RPROVIDER_virtual-grub-bootconf = "wendyos-grub-ab"
 # the board stays recoverable by construction.
 QCOM_PARTITION_CONF = "wendyos-partition-conf"
 QCOM_PARTITION_FILES_SUBDIR = "partitions/${MACHINE}/ufs"
+WENDYOS_BOOT_PARTNAME = "efi"
 
 # The kernel gets root= from grub.cfg per slot, so the single-rootfs default
 # (PARTLABEL=rootfs) must not be baked anywhere. Point it at slot A so any

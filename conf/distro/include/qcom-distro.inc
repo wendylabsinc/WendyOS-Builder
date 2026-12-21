@@ -24,3 +24,26 @@ WENDYOS_QCOM_USB_PERIPHERAL_MODULES = " \
 # SocketCAN off: no Qualcomm board we ship has an on-board CAN controller Linux
 # can drive. Turning it on later is this one line; the kernel side is wired.
 WENDYOS_CAN ?= "0"
+
+# Only Image is built, the form GRUB loads from the slot. meta-qcom's defaults
+# also ask for Image.gz and vmlinux, which nothing reads. Each leaves a link in
+# the slot's /boot whose file is not installed. vmlinux is a kernel debug file
+# of several hundred MB: it goes into the flash package, is never written to a
+# board, and does not match a kernel that has the initramfs built in.
+#
+# A plain "=" on purpose. meta-qcom sets both values with "?=" in the machine
+# file (qcom-base.inc), which is read before this file, so a "?=" here would
+# change nothing and both forms would be built again. The plain "=" also
+# overwrites a plain line in local.conf. To get the debug file in a local
+# build, write the line there in the strongest form:
+#   KERNEL_ALT_IMAGETYPE:forcevariable = "vmlinux"
+KERNEL_ALT_IMAGETYPE = ""
+KERNEL_IMAGETYPES = "${KERNEL_IMAGETYPE}"
+
+# The initramfs is built into the kernel. GRUB loads the kernel from the chosen
+# A/B slot's own /boot, and an update never rewrites the GRUB files on the boot
+# partition, so the initramfs must travel inside that kernel file.
+# install_bundled_kernel in recipes-core/images/wendyos-image.bb puts the
+# combined kernel into /boot.
+INITRAMFS_IMAGE ?= "wendyos-initramfs"
+INITRAMFS_IMAGE_BUNDLE ?= "1"

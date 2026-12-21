@@ -15,16 +15,16 @@ DESCRIPTION = "Owns the whole life of the /data device up to the mount: naming i
     and /boot partitions on that disk the /dev/wendyos/config and \
     /dev/wendyos/boot links; the online resize2fs that finishes the grow \
     after the mount; and the data.mount drop-in that \
-    keeps the mount out of the way while a conversion runs. All of it ships on \
-    every board, so it cannot live in data-crypt, which is installed only when \
-    WENDYOS_DATA_ENCRYPTED is 1, nor in wendyos-data-setup, which the x86, RPi \
-    and VM images remove."
+    keeps the mount out of the way while a conversion runs. All of it but the \
+    /boot link rule ships on every board, so it cannot live in data-crypt, \
+    which is installed only when WENDYOS_DATA_ENCRYPTED is 1, nor in \
+    wendyos-data-setup, which the x86, RPi and VM images remove."
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
-# 99-wendyos-boot.rules ships on every board. It acts only on a GPT partition
-# named "boot" on the disk / is mounted from, so on a board without one
-# (Jetson, Qualcomm, the Pi 3 with its MBR) it never matches.
+# 99-wendyos-boot.rules is installed only on a board that states
+# WENDYOS_BOOT_PARTNAME, the GPT name of its boot partition. A board that
+# states none gets no rule.
 SRC_URI = " \
     file://99-wendyos-data.rules \
     file://99-wendyos-config.rules \
@@ -64,11 +64,31 @@ inherit systemd
 # multi-user.target, so each A/B slot wants it in the ordinary way.
 SYSTEMD_SERVICE:${PN} = "wendyos-data.service wendyos-data-resize.service"
 
+# The name goes into a udev match, where * ? [ ] and | are patterns, and into
+# shell command lines: here, in wendyos-partition-conf and in wic. So only plain
+# characters are accepted, and no more than the 36 a GPT name holds, because the
+# partition tools cut a longer name short without an error. This is the only
+# check of the value, also for those other readers. It runs when the recipe is
+# read and not in a task: there the shell has already run a $(...) in the value
+# before any test sees it.
+python () {
+    import re
+    name = d.getVar('WENDYOS_BOOT_PARTNAME') or ''
+    if not re.fullmatch('[A-Za-z0-9_-]{0,36}', name):
+        bb.fatal("WENDYOS_BOOT_PARTNAME '%s' may hold only letters, digits, '_' and '-', and 36 of them at most" % name)
+}
+
 do_install() {
     install -d ${D}${sysconfdir}/udev/rules.d
     install -m 0644 ${UNPACKDIR}/99-wendyos-data.rules ${D}${sysconfdir}/udev/rules.d/
     install -m 0644 ${UNPACKDIR}/99-wendyos-config.rules ${D}${sysconfdir}/udev/rules.d/
-    install -m 0644 ${UNPACKDIR}/99-wendyos-boot.rules ${D}${sysconfdir}/udev/rules.d/
+
+    if [ -n "${WENDYOS_BOOT_PARTNAME}" ]; then
+        sed 's|@WENDYOS_BOOT_PARTNAME@|${WENDYOS_BOOT_PARTNAME}|g' \
+            ${UNPACKDIR}/99-wendyos-boot.rules \
+            > ${D}${sysconfdir}/udev/rules.d/99-wendyos-boot.rules
+        chmod 0644 ${D}${sysconfdir}/udev/rules.d/99-wendyos-boot.rules
+    fi
 
     install -d ${D}${sbindir}
     install -m 0755 ${UNPACKDIR}/wendyos-data.sh ${D}${sbindir}/wendyos-data.sh
