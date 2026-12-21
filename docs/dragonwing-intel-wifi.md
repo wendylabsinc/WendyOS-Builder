@@ -48,7 +48,7 @@ their SHA-256 hashes. Bluetooth firmware comes from the image's pinned recipe:
 the shared BE200/BE202 `intel/ibt-0291-0291.sfi` and `.ddc` pair. The mapping is
 documented by Intel's [BE200 firmware update](https://git.ti.com/cgit/processor-firmware/ti-linux-firmware/commit/WHENCE?id=ba1aa06f37477a702ebabf14b5753378460c9343)
 and Ubuntu's [BE202 support record](https://bugs.launchpad.net/bugs/2033455/comments/8).
-AX210/AX211 are outside this package's supported scope; their `ibt-0041-0041`
+AX210/AX211 are outside the IQ package's supported scope; their `ibt-0041-0041`
 and `ibt-0040-0041` firmware pairs are omitted. Both redistribution notices are included.
 The package is stored on `/data` for each installed kernel version. Retaining a rollback
 kernel can retain another package; it does not consume either rootfs slot.
