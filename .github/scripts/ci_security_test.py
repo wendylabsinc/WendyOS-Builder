@@ -194,6 +194,14 @@ class TrustBoundaryTests(unittest.TestCase):
                     with self.subTest(workflow=name, job=job):
                         self.assertIn('--require-hashes', step['run'])
 
+    def test_artifacts_are_extracted_inside_their_folder(self):
+        # Before v7, an entry such as x/../../file is written outside the download path.
+        for name in WORKFLOW_FILES:
+            text = (WORKFLOWS / name).read_text()
+            for major in re.findall(r'uses: actions/download-artifact@[0-9a-f]{40} # v(\d+)\.', text):
+                with self.subTest(workflow=name, major=major):
+                    self.assertGreaterEqual(int(major), 7)
+
     def test_actions_are_pinned_to_a_commit_named_by_its_release(self):
         for name in WORKFLOW_FILES:
             for line in (WORKFLOWS / name).read_text().splitlines():

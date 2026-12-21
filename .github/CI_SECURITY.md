@@ -34,6 +34,10 @@ release/promotion jobs retain authentication for intentional Git pushes. The
 driver workflow receives only its two named OIDC configuration secrets, rather
 than every caller secret.
 
+Jobs that can publish also unpack artifacts that the image builder uploaded.
+download-artifact releases before v7 write an archive entry with `..` in its
+path outside the download folder, so the test requires v7 or later.
+
 `Workflow security` runs on every PR. `ci_security_test.py` applies the rules
 above to every workflow and job instead of to named ones: a job with its own
 runner, a write token, secrets or a called workflow must sit behind the gate.
