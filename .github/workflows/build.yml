@@ -341,7 +341,7 @@ jobs:
           echo "sha256=$(sha256sum "$RUNNER_TEMP/publisher" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Upload the publisher
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: publisher
           path: ${{ runner.temp }}/publisher
@@ -874,7 +874,7 @@ jobs:
 
       - name: Upload SBOM artifact
         if: steps.sbom.outputs.found == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           # One artifact per device holding every storage variant's SBOM docs
           # (filenames embed the MACHINE, so they don't collide). The publish
@@ -1358,7 +1358,7 @@ jobs:
       - name: Upload manifest entry artifact
         # Runs on PRs too: publish-pr (a separate job) consumes these
         # PR-stamped manifest-entry artifacts to write pr/<N>/ manifests.
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           # One artifact per device holding every storage variant's entry JSON.
           # publish / publish-pr glob the individual files (download pattern
