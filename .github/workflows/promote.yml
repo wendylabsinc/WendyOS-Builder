@@ -83,7 +83,7 @@ jobs:
           # Main's own states: a feature commit merged with a merge commit is
           # an ancestor of main, but main never was that commit.
           MAIN_LINE=$(mktemp)
-          git rev-list --first-parent origin/main > "$MAIN_LINE"
+          git rev-list --first-parent refs/remotes/origin/main > "$MAIN_LINE"
 
           # version= naming an existing tag resumes that release on its own
           # commit. Otherwise default to main's newest commit with a nightly:
@@ -134,7 +134,7 @@ jobs:
             echo "::error::$SOURCE_NIGHTLY ($SHA) is not on main"
             exit 1
           fi
-          if MAIN_LATEST=$(bash scripts/release-version.sh current origin/main 2>/dev/null) \
+          if MAIN_LATEST=$(bash scripts/release-version.sh current refs/remotes/origin/main 2>/dev/null) \
              && ! git merge-base --is-ancestor "refs/tags/$MAIN_LATEST" "$SHA"; then
             echo "::error::$SOURCE_NIGHTLY is older than release $MAIN_LATEST"
             exit 1
@@ -175,13 +175,13 @@ jobs:
             [[ "$n" -gt 0 ]]
           }
 
-          LATEST=$(bash scripts/release-version.sh current origin/main 2>/dev/null) || LATEST=""
+          LATEST=$(bash scripts/release-version.sh current refs/remotes/origin/main 2>/dev/null) || LATEST=""
 
           # A hand-made tag that is no real bump (2.3.0 for 0.23.0) had its own
           # build refused; bumping from it would make it every later version's base.
           # One that shipped passed that check, even if a tag below it was deleted.
           if [[ -n "$LATEST" ]] && ! shipped "$LATEST" \
-             && ! bash scripts/release-version.sh check "$LATEST" origin/main 2>/dev/null; then
+             && ! bash scripts/release-version.sh check "$LATEST" refs/remotes/origin/main 2>/dev/null; then
             echo "::error::release tag $LATEST never shipped and is not a real bump of the release before it; delete it first"
             exit 1
           fi
@@ -199,7 +199,7 @@ jobs:
           # No release may step over the one before it while that is unfinished:
           # still building, failed, or only on some boards. Abandoning it must be
           # explicit. This covers a new tag and finishing an existing one alike.
-          if PREV=$(bash scripts/release-version.sh previous "$TAG" origin/main 2>/dev/null) && ! shipped "$PREV"; then
+          if PREV=$(bash scripts/release-version.sh previous "$TAG" refs/remotes/origin/main 2>/dev/null) && ! shipped "$PREV"; then
             if building "$PREV"; then
               echo "::error::$PREV is still building; wait for it to reach every board"
               exit 1

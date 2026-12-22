@@ -121,6 +121,9 @@ expect "a branch that merged main reports main's release" 0.22.0 current
 git checkout -q -b feat2 "$F"; commit; git tag 0.22.5
 git -c user.name=t -c user.email=t@t merge -q --no-ff main -m "merge main"
 expect "a tag on the branch itself still does not count" 0.22.0 current
+git tag origin/main feat2
+expect "a tag named origin/main does not stand in for main" 0.22.0 current
+git tag -d origin/main >/dev/null
 git update-ref -d refs/remotes/origin/main
 expect "no origin/main: falls back to HEAD's own line" 0.22.5 current
 

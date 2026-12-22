@@ -10,7 +10,8 @@ import unittest
 
 import yaml
 
-WORKFLOWS = Path(__file__).resolve().parents[1] / 'workflows'
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOWS = ROOT / '.github' / 'workflows'
 REPOSITORY = 'wendylabsinc/WendyOS-Builder'
 SAME_REPOSITORY = 'github.event.pull_request.head.repo.full_name == github.repository'
 NOT_DEPENDABOT = "github.actor != 'dependabot[bot]'"
@@ -23,7 +24,12 @@ TRIGGERS = {'push', 'pull_request', 'workflow_dispatch', 'workflow_call', 'sched
 # Jobs that push tags or releases with the checkout's own credentials.
 PUSHES_WITH_CHECKOUT_TOKEN = {('build.yml', 'publish'), ('promote.yml', 'promote')}
 STATUS_FUNCTION = re.compile(r'\b(always|cancelled|failure|success)\(\)')
-# The release identity writes what devices install; the GCP_PR_* one only a pull request's pr/<N>/.
+# The commits main has pointed at; an ancestor of main may be a merged branch's own commit.
+MAIN_LINE = 'git rev-list --first-parent refs/remotes/origin/main'
+# Digest-named and hash-checked by every reader, so a pull request may add to it but not replace.
+MIRROR = 'gcloud storage cp --no-clobber "drivers/$DRIVER/build/firmware/$path" "gs://${PUBLIC_BASE##*/}/${object}"'
+# The release identity writes what devices install; the GCP_PR_* one only a pull request's pr/<N>/
+# and new objects of the firmware mirror.
 IDENTITY_SECRET = re.compile(r'secrets\.GCP_(PR_)?(?:WORKLOAD_IDENTITY_PROVIDER|SERVICE_ACCOUNT)\b')
 
 
@@ -137,7 +143,7 @@ def main_gate(name):
     """The job, and its step, that lets only a commit on main past it."""
     for job, body in LOADED[name][0]['jobs'].items():
         for index, step in enumerate(body.get('steps', [])):
-            if 'git merge-base --is-ancestor' in str(step.get('run', '')):
+            if MAIN_LINE in str(step.get('run', '')):
                 return job, index
     return None, None
 
@@ -281,16 +287,40 @@ class TrustBoundaryTests(unittest.TestCase):
             for expression in identity_expressions(name, body):
                 with self.subTest(workflow=name, job=job, expression=expression):
                     self.assertEqual(identity(expression, 'pull_request'), 'pr')
-                    # Migration aid, until the GCP_PR_* secrets exist: expect '' once the fallback is removed.
-                    self.assertEqual(identity(expression, 'pull_request', pr_secrets=False), 'release')
+                    # Migration aid, until the GCP_PR_* secrets exist: expect only '' once the fallback is removed.
+                    self.assertIn(identity(expression, 'pull_request', pr_secrets=False), ['', 'release'])
 
     def test_pull_requests_write_to_the_bucket_only_through_the_publisher(self):
         # The publisher keeps a pull request under pr/<N>/; a hand-written copy has no such prefix.
         for name, job, body in JOBS:
             for step in body.get('steps', []):
-                if re.search(r'\b(gcloud storage|gsutil)\b.* (cp|mv|rsync) ', str(step.get('run', ''))):
+                script = str(step.get('run', ''))
+                if MIRROR in script:
+                    self.assertIn('object="driver-firmware/sha256/${digest}"', script)
+                    script = script.replace(MIRROR, '')
+                if re.search(r'\b(gcloud storage|gsutil)\b.* (cp|mv|rsync) ', script):
                     with self.subTest(workflow=name, job=job, step=step.get('name')):
                         self.assertEqual(condition(step), NOT_A_PULL_REQUEST)
+
+    def test_pull_requests_fill_the_firmware_mirror(self):
+        # Some runners can not reach the upstream host, so each new file must be fetched only once.
+        [step] = [step for step in LOADED['drivers.yml'][0]['jobs']['build']['steps']
+                  if MIRROR in str(step.get('run', ''))]
+        self.assertEqual(condition(step), '')
+
+    def test_jobs_build_the_commit_the_main_gate_checked(self):
+        for name in ['build.yml', 'drivers.yml']:
+            for job, body in LOADED[name][0]['jobs'].items():
+                for step in steps(body, 'actions/checkout'):
+                    with self.subTest(workflow=name, job=job):
+                        self.assertNotIn('ref', step.get('with', {}))
+
+    def test_main_is_never_named_by_the_short_name_a_tag_can_take(self):
+        scripts = [path for path in (ROOT / 'scripts').glob('*.sh') if not path.name.endswith('.test.sh')]
+        for path in [WORKFLOWS / name for name in WORKFLOW_FILES] + scripts:
+            code = re.sub(r'^\s*#.*$', '', path.read_text(), flags=re.M)
+            with self.subTest(file=path.name):
+                self.assertNotRegex(code, r'(?<!refs/remotes/)\borigin/main\b')
 
     def test_the_release_identity_is_selected_only_behind_the_main_gate(self):
         for name, job, body in JOBS:
@@ -420,10 +450,10 @@ class BuildGateTests(unittest.TestCase):
                            '-c', 'commit.gpgsign=false', *arguments]
                 return subprocess.run(command, check=True, capture_output=True, text=True).stdout.strip()
 
-            def gate(head, run_commit, version=''):
-                """Run the gate with `head` checked out, in a run started for `run_commit`."""
-                git('checkout', '-q', '--detach', head)
-                env = {'PATH': os.environ['PATH'], 'GITHUB_SHA': run_commit, 'VERSION': version}
+            def gate(run_commit):
+                """Run the gate in a run started for `run_commit`."""
+                git('checkout', '-q', '--detach', run_commit)
+                env = {'PATH': os.environ['PATH'], 'GITHUB_SHA': run_commit}
                 return subprocess.run(['bash', '-e', '-c', script], cwd=repo, env=env, capture_output=True, text=True)
 
             git('init', '-q')
@@ -431,31 +461,32 @@ class BuildGateTests(unittest.TestCase):
             for message in ['released nightly', 'main', 'unreviewed']:
                 git('commit', '-q', '--allow-empty', '-m', message)
                 commits.append(git('rev-parse', 'HEAD'))
-            nightly, main, branch = commits
+            nightly, reviewed, branch = commits
+            # A branch merged with a merge commit: an ancestor of main that main never pointed at.
+            git('checkout', '-q', '--detach', reviewed)
+            git('commit', '-q', '--allow-empty', '-m', 'merged feature')
+            merged = git('rev-parse', 'HEAD')
+            git('checkout', '-q', '--detach', reviewed)
+            git('merge', '-q', '--no-ff', '-m', 'merge', merged)
+            main = git('rev-parse', 'HEAD')
             git('update-ref', 'refs/remotes/origin/main', main)
 
             # A push or dispatch on main, and the older nightly commit that promote.yml tags.
-            for commit in [main, nightly]:
-                self.assertEqual(gate(commit, commit).returncode, 0)
-            # A dispatch from a branch or a tag on an unreviewed commit; a version input that leaves
-            # main; a branch run that builds main's images but its own drivers.
-            for head, run_commit in [(branch, branch), (branch, main), (main, branch)]:
-                refused = gate(head, run_commit)
+            for commit in [main, reviewed, nightly]:
+                self.assertEqual(gate(commit).returncode, 0)
+            # A dispatch from an unreviewed branch or tag, or from a branch that was merged.
+            for commit in [branch, merged]:
+                refused = gate(commit)
                 self.assertNotEqual(refused.returncode, 0)
                 self.assertIn('::error::', refused.stdout)
                 self.assertIn('wendy os install --pr', refused.stdout)
-            # The version input is checked out again by later jobs, so only a full commit SHA,
-            # which cannot move after this check, is accepted.
-            self.assertEqual(gate(nightly, main, version=nightly).returncode, 0)
-            for moving in ['main', 'some-branch', '0.21.0', nightly[:12]]:
-                self.assertNotEqual(gate(main, main, version=moving).returncode, 0)
             # Anyone who can push a tag can name it origin/main; it must not stand in for main.
             git('tag', 'origin/main', branch)
-            self.assertNotEqual(gate(branch, branch).returncode, 0)
+            self.assertNotEqual(gate(branch).returncode, 0)
             git('tag', '-d', 'origin/main')
             # Fail closed when main was not fetched.
             git('update-ref', '-d', 'refs/remotes/origin/main')
-            self.assertNotEqual(gate(main, main).returncode, 0)
+            self.assertNotEqual(gate(main).returncode, 0)
 
 
 if __name__ == '__main__':

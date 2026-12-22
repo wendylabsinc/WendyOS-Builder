@@ -48,27 +48,32 @@ authenticates as its own cloud identity (`GCP_PR_WORKLOAD_IDENTITY_PROVIDER`,
 `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_SERVICE_ACCOUNT`. A job that serves
 both selects by `github.event_name`. PR cleanup uses the PR identity for every
 event, because it only deletes under `pr/`. A pull request writes to the bucket
-only through the publisher, which keeps it under `pr/<N>/`; the shared firmware
-mirror is filled by runs on `main`. Until the two PR secrets exist, each
-selection falls back to the release identity, so this rule changes nothing yet.
+only through the publisher, which keeps it under `pr/<N>/`, and by adding new
+objects to the firmware mirror (`driver-firmware/sha256/`), which are named by
+digest and checked against the pinned hash by every reader. Until the two PR
+secrets exist, each selection falls back to the release identity, so this rule
+changes nothing yet, and every pull-request run prints a warning that says so.
 
-Second, every other run builds only a commit that is on `main`, which changes
-only through approved pull requests. `detect-changes` fails a push, tag or manual run
-when the checked-out commit (the `version` input, when set) or the run's own
-commit is not an ancestor of `origin/main`, before any job holds an OIDC token.
-`version` must be a full commit SHA: later jobs check it out again, and a branch
-or tag could move in between. `promote.yml` applies the same rule before it tags.
-`drivers.yml` applies the same rule when dispatched alone. To build a branch,
-open a pull request: its images go to `pr/<N>/` and install with
-`wendy os install --pr <N>`. A nightly that was built from a branch before this
-rule can not be released.
+Second, every other run builds only its own commit, and only one that `main` has
+pointed at. `detect-changes` fails a push, tag or manual run whose commit is not
+on the first-parent line of `main`, before any job holds an OIDC token. Being an
+ancestor of `main` is not enough: the commits of a branch merged with a merge
+commit are ancestors too, and would publish old code as the newest nightly. No
+job checks out another ref, and there is no input to choose one. The checks name
+`refs/remotes/origin/main`, because git resolves the short name to a tag first.
+`promote.yml` applies the same rule before it tags, and `drivers.yml` when
+dispatched alone. To build a branch, open a pull request: its images go to
+`pr/<N>/` and install with `wendy os install --pr <N>`. A nightly that was built
+from a branch before this rule can not be released.
 
 Neither rule is a boundary. A manual run executes the workflow file of the
-branch it starts from, a pushed tag the file at the tagged commit, and a
+branch it starts from, so a branch cut before this gate existed still publishes a
+nightly without any malice; a pushed tag runs the file at the tagged commit, and a
 same-repository pull request its own copy, all with the repository's secrets. A
 malicious branch deletes the gate and names the release secrets. The rules stop
-accidents and misuse of the unmodified workflow; only the cloud and tag controls
-under "Cloud identity and release tags" bind.
+accidents and misuse of the current workflow; only the cloud and tag controls
+under "Cloud identity and release tags" bind, and only step 3 there covers old
+branches.
 
 `Workflow security` runs on every PR. `ci_security_test.py` applies the rules
 above to every workflow and job instead of to named ones: a job with its own
@@ -80,7 +85,7 @@ because the vendor action does not expose `--no-config` and `--no-ignores`.
 These flags prevent inline exclusions from suppressing the audit. Both tools are
 installed from `.github/scripts/requirements.txt`, pinned by hash. The AI
 security review installs its SDK the same way, from `.github/security-review/`.
-Add this check to the default-branch ruleset after its first successful run.
+It must be a required check; see "Branch rules" below.
 
 Two findings stay below the threshold on purpose: the release and promotion
 checkouts keep their credentials because those jobs push tags. Cache poisoning
@@ -112,6 +117,16 @@ the available CLI token lacked organization permissions. These controls and
 cloud-side IAM need verification before treating the release infrastructure as
 fully hardened. A clean workflow scan does not establish runner or account safety.
 
+### Branch rules
+
+The gate treats every commit on `main` as reviewed, so the ruleset of the default
+branch has to make that true. Checked 2026-12-22, two settings are missing:
+
+- Require the `Workflow security` check. Only `Required CI` is required, so a
+  pull request that breaks the rules above can still merge.
+- Turn on `dismiss_stale_reviews_on_push` or `require_last_push_approval`. With
+  both off, code pushed after the approval merges without a review.
+
 ### Cloud identity and release tags
 
 Required, and not in place: until then any branch of this repository can obtain
@@ -128,11 +143,16 @@ not be read for this document, so check each step against what exists. In order:
    `resource.name.startsWith('projects/_/buckets/wendyos-images-public/objects/pr/')`,
    and `roles/storage.objectViewer` without one: object listing cannot be
    limited by `resource.name`, cleanup needs it, and the objects are public
-   anyway. Bucket-level conditions need uniform bucket-level access.
+   anyway. For the firmware mirror, grant `roles/storage.objectCreator` with the
+   same condition on `objects/driver-firmware/sha256/`: it can add an object but
+   not replace one. Bucket-level conditions need uniform bucket-level access.
 2. Set `GCP_PR_WORKLOAD_IDENTITY_PROVIDER` and `GCP_PR_SERVICE_ACCOUNT`, then
-   check that a pull request still builds, installs and is cleaned up.
-3. **Release identity.** GitHub signs the token's claims, so workflow code can
-   not forge them. Give the release provider this attribute condition:
+   check that a pull request still builds, installs and is cleaned up, and no
+   longer prints the release-identity warning.
+3. **Release identity.** Do this right after step 2: it is the only control that
+   also covers branches cut before the gate existed. GitHub signs the token's
+   claims, so workflow code can not forge them. Give the release provider this
+   attribute condition:
 
    ```
    assertion.repository == 'wendylabsinc/WendyOS-Builder'
@@ -155,8 +175,9 @@ not be read for this document, so check each step against what exists. In order:
    the name, which can be registered again after a rename.
 4. **Release tags.** A tag ref satisfies that condition, and today anyone with
    write access can create one on any commit; the repository has no tag
-   ruleset (checked 2026-12-01). Add one for `*.*.*` that restricts creations,
-   updates and deletions. `promote.yml` pushes the tag with the workflow token,
+   ruleset (checked 2026-12-22). Add one for `*.*.*` and `origin/*` that restricts
+   creations, updates and deletions; no tag should ever be named like a remote
+   branch. `promote.yml` pushes the tag with the workflow token,
    which that ruleset will refuse. Do not answer that by letting the workflow
    token bypass it: every run with `contents: write` holds one, including a
    `promote.yml` dispatched from an unreviewed branch. GitHub lists roles,

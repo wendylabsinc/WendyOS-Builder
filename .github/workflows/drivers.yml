@@ -71,18 +71,12 @@ jobs:
       - name: Require a commit on main
         if: github.event_name != 'pull_request'
         run: |
-          # Later jobs check the version input out again, so it must not be able to move.
-          if [[ -n "${VERSION:-}" && ! "$VERSION" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::The version input must be the full SHA of a commit on main: a branch or tag can move after this check."
+          # The full ref name: a tag pushed as origin/main would win over the short one.
+          # First parents only: a merged-in feature commit never was main.
+          if ! git rev-list --first-parent refs/remotes/origin/main | grep -xF "$GITHUB_SHA" >/dev/null; then
+            echo "::error::Commit $GITHUB_SHA is not on main (the commits of a merged branch do not count), so this run may not publish nightlies, releases or driver add-ons. To build a branch, open a pull request: its images go to the isolated pr/<N>/ prefix and install with 'wendy os install --pr <N>'."
             exit 1
           fi
-          # The full ref name: a tag pushed as origin/main would win over the short one.
-          for commit in "$(git rev-parse HEAD)" "$GITHUB_SHA"; do
-            if ! git merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
-              echo "::error::Commit $commit is not on main, so this run may not publish nightlies, releases or driver add-ons. To build a branch, open a pull request: its images go to the isolated pr/<N>/ prefix and install with 'wendy os install --pr <N>'."
-              exit 1
-            fi
-          done
 
       - name: Download current OS build metadata
         if: inputs.os-devices != ''
@@ -357,10 +351,10 @@ jobs:
 
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
-      # The mirror is outside pr/, where a pull request's identity cannot write.
-      # A pull request reads it; the run on main after the merge fills it.
+      # Pull requests fill it too, so new firmware is fetched from upstream once
+      # and not by every job of every push. Objects are named by digest and
+      # build-driver.sh checks the pinned hash, so a wrong one is never used.
       - name: Mirror the firmware
-        if: github.event_name != 'pull_request'
         env:
           DRIVER: ${{ matrix.driver }}
         run: |
@@ -374,8 +368,13 @@ jobs:
             if curl -sSfI --retry 3 -o /dev/null "${PUBLIC_BASE}/${object}" 2>/dev/null; then
               continue
             fi
-            gcloud storage cp "drivers/$DRIVER/build/firmware/$path" "gs://${PUBLIC_BASE##*/}/${object}"
-            echo "mirrored ${path} as ${digest}"
+            # Only a speed-up, so not a reason to fail: a job for another device
+            # may have just written it, and the PR identity can not overwrite.
+            if gcloud storage cp --no-clobber "drivers/$DRIVER/build/firmware/$path" "gs://${PUBLIC_BASE##*/}/${object}"; then
+              echo "mirrored ${path} as ${digest}"
+            else
+              echo "::warning::could not mirror ${path}"
+            fi
           done <<< "$entries"
 
       - name: Download the publisher
