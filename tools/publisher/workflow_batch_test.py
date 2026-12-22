@@ -177,22 +177,6 @@ with (Path(os.environ["TEST_ROOT"]) / "calls.jsonl").open("a") as f:
                                 text=True, capture_output=True, timeout=20)
         return result, output.read_text()
 
-    def test_version_override_is_refused_on_main_and_release_tags(self):
-        cases = [
-            ("refs/heads/main", "lab/x", 1),
-            ("refs/tags/1.2.3", "abc123", 1),
-            ("refs/tags/v1.2.3", "main", 1),
-            ("refs/heads/main", "", 0),
-            ("refs/tags/1.2.3", "", 0),
-            ("refs/heads/lab/x", "some-sha", 0),
-            ("refs/pull/7/merge", "", 0),
-        ]
-        for ref, version, code in cases:
-            with self.subTest(ref=ref, version=version):
-                result, _ = self.run_guard("Refuse a version override on main or a release tag",
-                                           GITHUB_REF=ref, VERSION_INPUT=version)
-                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
-
     def test_signs_only_the_runs_own_commit_on_main_or_release_tags(self):
         checkout = self.root / "wendyos"  # created by setUp
         git = ["git", "-C", str(checkout), "-c", "user.name=t", "-c", "user.email=t@test.invalid",

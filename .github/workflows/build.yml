@@ -30,11 +30,6 @@ on:
           - orange-pi-5-pro
           - vm-arm64
           - vm-x86-64
-      version:
-        description: "Git ref (commit SHA, tag, or branch) to build. Empty = latest main."
-        type: string
-        required: false
-        default: ""
       debug:
         description: "Enable WENDYOS_DEBUG (debug tools) on all devices. Auto-enabled on nightly builds; use this to opt in on release builds triggered by promote.yml."
         type: boolean
@@ -91,24 +86,24 @@ jobs:
       os-version: ${{ steps.version.outputs.os-version }}
       kind: ${{ steps.version.outputs.kind }}
     steps:
-      # The code-signing service trusts runs on main and on release tags, so
-      # such a run must build its own commit. Refuse a 'version' override there
-      # before any checked-out code runs, in this job, which has no OIDC token.
-      # refs/tags/*.*.* is the service's tag pattern, wider than X.Y.Z.
-      - name: Refuse a version override on main or a release tag
-        env:
-          VERSION_INPUT: ${{ inputs.version }}
-        run: |
-          if [[ -n "$VERSION_INPUT" && ( "$GITHUB_REF" == "refs/heads/main" || "$GITHUB_REF" == refs/tags/*.*.* ) ]]; then
-            echo "::error::The 'version' input is not allowed on $GITHUB_REF: runs there are signed and must build their own commit. To build another ref, run this workflow from that branch ('Use workflow from') and leave 'version' empty. Note that a run from another branch publishes its files unsigned and moves latest_nightly to its build."
-            exit 1
-          fi
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-          ref: ${{ inputs.version }}
+
+      # Outside a pull request this run publishes where devices look, and its
+      # files are signed, so it may build only reviewed code: its own commit,
+      # which no job overrides, must be one main has pointed at.
+      # A branch that edits this file can drop the step; see .github/CI_SECURITY.md.
+      - name: Require a commit on main
+        if: github.event_name != 'pull_request'
+        run: |
+          # The full ref name: a tag pushed as origin/main would win over the short one.
+          # First parents only: a merged-in feature commit never was main.
+          if ! git rev-list --first-parent refs/remotes/origin/main | grep -xF "$GITHUB_SHA" >/dev/null; then
+            echo "::error::Commit $GITHUB_SHA is not on main (the commits of a merged branch do not count), so this run may not publish nightlies, releases or driver add-ons. To build a branch, open a pull request: its images go to the isolated pr/<N>/ prefix and install with 'wendy os install --pr <N>'."
+            exit 1
+          fi
 
       - id: version
         env:
@@ -116,7 +111,6 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          INPUT_VERSION: ${{ inputs.version }}
           INPUT_ABANDON: ${{ inputs.abandon_unshipped }}
           MASTER_URL: https://storage.googleapis.com/wendyos-images-public/manifests/master.json
         run: |
@@ -131,28 +125,24 @@ jobs:
             # tags; one made any other way must still pass its checks: the
             # newest release, on main, containing main's previous release, and
             # a real bump of it.
-            if [[ -n "${INPUT_VERSION:-}" ]]; then
-              echo "ERROR: a release builds its own tag; leave the version input empty" >&2
-              exit 1
-            fi
-            LATEST=$(bash scripts/release-version.sh current origin/main)
+            LATEST=$(bash scripts/release-version.sh current refs/remotes/origin/main)
             if [[ "$VERSION" != "$LATEST" ]]; then
               echo "ERROR: $VERSION is not the newest release tag ($LATEST)" >&2
               exit 1
             fi
             # First parents only: a merged-in feature commit never was main.
-            if ! git rev-list --first-parent origin/main | grep -xF "$(git rev-parse HEAD)" >/dev/null; then
+            if ! git rev-list --first-parent refs/remotes/origin/main | grep -xF "$(git rev-parse HEAD)" >/dev/null; then
               echo "ERROR: $VERSION is not on main" >&2
               exit 1
             fi
-            if PREV=$(bash scripts/release-version.sh previous "$VERSION" origin/main 2>/dev/null) \
+            if PREV=$(bash scripts/release-version.sh previous "$VERSION" refs/remotes/origin/main 2>/dev/null) \
                && ! git merge-base --is-ancestor "refs/tags/$PREV" HEAD; then
               echo "ERROR: $VERSION does not contain the previous release $PREV" >&2
               exit 1
             fi
             # promote.yml only makes real bumps; a hand-made 2.3.0 for 0.23.0
             # would otherwise ship and every later bump would start from it.
-            if ! bash scripts/release-version.sh check "$VERSION" origin/main; then
+            if ! bash scripts/release-version.sh check "$VERSION" refs/remotes/origin/main; then
               echo "ERROR: $VERSION is not the next patch, minor or major release" >&2
               exit 1
             fi
@@ -313,7 +303,6 @@ jobs:
         with:
           persist-credentials: false
           path: wendyos
-          ref: ${{ inputs.version }}
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -373,7 +362,6 @@ jobs:
         with:
           persist-credentials: false
           path: wendyos
-          ref: ${{ inputs.version }}
 
       # Point the three build caches at the tenant's persistent NVMe pool.
       # common.inc pins DL_DIR/SSTATE_DIR to ${TOPDIR}/../{downloads,sstate-cache},
@@ -887,11 +875,15 @@ jobs:
           # failed build replace the artifact from the earlier attempt.
           overwrite: true
 
+      # A pull request gets its own cloud identity, which can write only under
+      # pr/; every other event keeps the release one. Migration aid: the last
+      # '|| secrets.GCP_...' falls back to the release identity until the
+      # GCP_PR_* secrets exist. Remove it then (see .github/CI_SECURITY.md).
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
         with:
-          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          workload_identity_provider: ${{ github.event_name != 'pull_request' && secrets.GCP_WORKLOAD_IDENTITY_PROVIDER || secrets.GCP_PR_WORKLOAD_IDENTITY_PROVIDER || secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ github.event_name != 'pull_request' && secrets.GCP_SERVICE_ACCOUNT || secrets.GCP_PR_SERVICE_ACCOUNT || secrets.GCP_SERVICE_ACCOUNT }}
 
       - name: Set up Cloud SDK
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
@@ -1430,7 +1422,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: wendyos
-          ref: ${{ inputs.version }}
 
       - name: Download the publisher
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1595,11 +1586,22 @@ jobs:
       id-token: write
     runs-on: [runs-on, family=c7i-flex.xlarge, spot=false, "run-id=${{ github.run_id }}-publish-pr"]
     steps:
+      # Without this, nothing shows that the separation is not in force.
+      - name: Warn when a pull request borrows the release identity
+        env:
+          PR_PROVIDER: ${{ secrets.GCP_PR_WORKLOAD_IDENTITY_PROVIDER }}
+          PR_ACCOUNT: ${{ secrets.GCP_PR_SERVICE_ACCOUNT }}
+        run: |
+          if [[ -z "$PR_PROVIDER" || -z "$PR_ACCOUNT" ]]; then
+            echo "::warning::GCP_PR_WORKLOAD_IDENTITY_PROVIDER or GCP_PR_SERVICE_ACCOUNT is not set: this pull request uses the release identity, which can overwrite nightly and release files. See .github/CI_SECURITY.md."
+          fi
+
+      # The PR identity; the fallback goes once the GCP_PR_* secrets exist.
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
         with:
-          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          workload_identity_provider: ${{ secrets.GCP_PR_WORKLOAD_IDENTITY_PROVIDER || secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_PR_SERVICE_ACCOUNT || secrets.GCP_SERVICE_ACCOUNT }}
 
       - name: Set up Cloud SDK
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
@@ -1688,9 +1690,12 @@ jobs:
       # Passed explicitly: an input the call omits resolves to this run's own
       # dispatch value, not to blank.
       device: ${{ inputs.device }}
+    # The called workflow sees only these two, so a pull request's add-ons are
+    # published with the PR identity, as in the build job. The last
+    # '|| secrets.GCP_...' goes once the GCP_PR_* secrets exist.
     secrets:
-      GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-      GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ github.event_name != 'pull_request' && secrets.GCP_WORKLOAD_IDENTITY_PROVIDER || secrets.GCP_PR_WORKLOAD_IDENTITY_PROVIDER || secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      GCP_SERVICE_ACCOUNT: ${{ github.event_name != 'pull_request' && secrets.GCP_SERVICE_ACCOUNT || secrets.GCP_PR_SERVICE_ACCOUNT || secrets.GCP_SERVICE_ACCOUNT }}
 
   # Advancing "latest" is what actually offers a version to a device, so it runs
   # only once the add-ons for that version are published. Until then the build is
@@ -1727,7 +1732,6 @@ jobs:
         with:
           persist-credentials: false
           path: wendyos
-          ref: ${{ inputs.version }}
           fetch-depth: 0
 
       - name: Download the publisher
@@ -1762,7 +1766,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/wendyos"
-          NEWEST=$(bash scripts/release-version.sh current origin/main)
+          NEWEST=$(bash scripts/release-version.sh current refs/remotes/origin/main)
           if [[ "$TAG" != "$NEWEST" ]]; then
             echo "::error::$TAG was superseded by $NEWEST while it built; latest stays on $NEWEST"
             exit 1

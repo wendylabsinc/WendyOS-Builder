@@ -34,7 +34,8 @@ usage() { echo "usage: $0 current [REV] | previous X.Y.Z [REV] | check X.Y.Z [RE
 
 # on_line REV -> the release tags on main's first-parent line that REV contains.
 on_line() {
-  local main=origin/main line merged
+  # The full name: a tag pushed as origin/main would win over the short one.
+  local main=refs/remotes/origin/main line merged
   git rev-parse -q --verify "$main^{commit}" >/dev/null || main=$1
   line=$(git rev-list --first-parent "$main")
   merged=$(git tag --merged "$1")
