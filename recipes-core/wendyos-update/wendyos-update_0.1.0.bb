@@ -106,7 +106,7 @@ SRC_URI = "git://${GO_IMPORT};protocol=https;branch=main;destsuffix=${GO_SRCURI_
 # BootChainFwNext instead of requesting that slot again, so the capsule check
 # no longer refuses every later install until a reboot.
 # Require driver approval before the updater can activate the new slot.
-SRCREV = "4362efc9e3306d8943cbccec0e30f39b390c4165"
+SRCREV = "0b0f3be184891a72a2a1e50d5e2baf5844937f5d"
 
 inherit go-mod systemd
 
@@ -138,10 +138,6 @@ SYSTEMD_SERVICE:${PN}:class-target = "wendyos-update-verify.service wendyos-upda
 SYSTEMD_AUTO_ENABLE:${PN}:class-target = "enable"
 
 do_install:append:class-target() {
-    # Advertise the approval protocol only on images carrying this updater.
-    install -d ${D}${libdir}/wendyos
-    touch ${D}${libdir}/wendyos/driver-gate-v1
-
     # systemd units (shipped in the repo under systemd/)
     install -d ${D}${systemd_system_unitdir}
     install -m 0644 ${GO_SRCDIR}/systemd/wendyos-update-verify.service ${D}${systemd_system_unitdir}/
@@ -173,7 +169,6 @@ do_install:append:class-target() {
 # enabled), so its unit file and the /etc mask symlink must be shipped here
 # explicitly — otherwise do_package fails installed-vs-shipped on the unit.
 FILES:${PN}:append:class-target = " \
-    ${libdir}/wendyos/driver-gate-v1 \
     ${sysconfdir}/wendyos-update \
     ${systemd_system_unitdir}/wendyos-update-commit.service \
     ${sysconfdir}/systemd/system/wendyos-update-commit.service \
