@@ -91,7 +91,8 @@ WENDYOS_ENABLE_VT_LOGIN ??= "0"
 # on any build whose WENDYOS_BUILD_KIND is not "pr", local builds included.
 WENDYOS_CONSOLE_AUTOLOGIN ??= "0"
 
-# Build provenance stamped into the image (boot screen /etc/issue + /etc/wendyos/commit).
+# Build provenance stamped into the image (boot screen /etc/issue, os-release BUILD_ID,
+# /etc/wendyos/commit).
 # CI overrides these in auto.conf per build: VERSION is the release/nightly/PR tag
 # (pr-<N> | nightly-<ts> | X.Y.Z), COMMIT is the full builder git SHA. Local builds
 # fall back to DISTRO_VERSION and an empty commit.
