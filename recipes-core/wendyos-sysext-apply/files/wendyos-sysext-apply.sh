@@ -168,6 +168,11 @@ for link in "$RUNDIR"/*; do
 done
 for raw in "$ENABLED/$KVER"/*.raw "$ENABLED/any"/*.raw "$ENABLED"/*.raw; do
     [ -e "$raw" ] || continue
+    # A same-kernel OTA fallback belongs to a slot without this builtin.
+    # A normal install replaces the inode, so it still wins.
+    if [ "$raw" -ef "$raw.fallback" ] && [ -f "$BUILTIN/$(basename "$raw")" ]; then
+        continue
+    fi
     # First wins: -sf would let a later bucket override the kernel-specific copy.
     link="$RUNDIR/$(basename "$raw")"
     [ -e "$link" ] || ln -s "$raw" "$link"

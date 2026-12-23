@@ -1282,6 +1282,30 @@ fi
         link = self.root / "run/extensions/card.raw"
         self.assertTrue(os.readlink(link).endswith("opt/wendyos/builtin-drivers/card.raw"))
 
+    def test_staged_fallback_preserves_origin_and_rollback(self):
+        self.with_builtin()
+        raw = self.root / "data/extensions/enabled/test-kernel/card.raw"
+        marker = raw.with_suffix(".raw.fallback")
+        builtin = self.root / "opt/wendyos/builtin-drivers/card.raw"
+        link = self.root / "run/extensions/card.raw"
+
+        def check(expected):
+            result, _ = self.run_apply("")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(Path(os.readlink(link)), expected)
+
+        marker.touch()
+        check(builtin)
+        os.link(marker, raw)
+        check(builtin)
+        builtin.unlink()
+        check(raw)
+        builtin.touch()
+        check(builtin)
+        raw.unlink()
+        raw.touch()
+        check(raw)
+
     def test_data_copy_shadows_builtin(self):
         self.with_builtin()
         (self.root / "data/extensions/enabled/test-kernel/card.raw").touch()
