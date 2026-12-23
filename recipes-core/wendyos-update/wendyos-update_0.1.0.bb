@@ -106,7 +106,7 @@ SRC_URI = "git://${GO_IMPORT};protocol=https;branch=main;destsuffix=${GO_SRCURI_
 # BootChainFwNext instead of requesting that slot again, so the capsule check
 # no longer refuses every later install until a reboot.
 # Require driver approval before the updater can activate the new slot.
-SRCREV = "0b0f3be184891a72a2a1e50d5e2baf5844937f5d"
+SRCREV = "1f6345fd268abf446edcdc58d70ed90b06f9e950"
 
 inherit go-mod systemd
 
