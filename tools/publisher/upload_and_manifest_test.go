@@ -692,7 +692,7 @@ func TestApplyOTAUpdate(t *testing.T) {
 
 	t.Run("nvme routes to nvme field and seeds default", func(t *testing.T) {
 		m := &VersionMetadata{}
-		applyOTAUpdate(m, "nvme", nvmeOTA, "ck-nvme", 10)
+		applyOTAUpdate(m, "nvme", nvmeOTA, "ck-nvme", 10, "")
 		if m.NVMEOTAUpdatePath != nvmeOTA {
 			t.Errorf("NVMEOTAUpdatePath = %q, want %q", m.NVMEOTAUpdatePath, nvmeOTA)
 		}
@@ -703,7 +703,7 @@ func TestApplyOTAUpdate(t *testing.T) {
 
 	t.Run("sd routes to default ota field", func(t *testing.T) {
 		m := &VersionMetadata{}
-		applyOTAUpdate(m, "sd", sdOTA, "ck-sd", 20)
+		applyOTAUpdate(m, "sd", sdOTA, "ck-sd", 20, "")
 		if m.OTAUpdatePath != sdOTA {
 			t.Errorf("OTAUpdatePath = %q, want %q", m.OTAUpdatePath, sdOTA)
 		}
@@ -714,8 +714,8 @@ func TestApplyOTAUpdate(t *testing.T) {
 
 	t.Run("sd then nvme keeps both distinct", func(t *testing.T) {
 		m := &VersionMetadata{}
-		applyOTAUpdate(m, "sd", sdOTA, "ck-sd", 20)
-		applyOTAUpdate(m, "nvme", nvmeOTA, "ck-nvme", 10)
+		applyOTAUpdate(m, "sd", sdOTA, "ck-sd", 20, "")
+		applyOTAUpdate(m, "nvme", nvmeOTA, "ck-nvme", 10, "")
 		if m.OTAUpdatePath != sdOTA {
 			t.Errorf("OTAUpdatePath = %q, want SD preserved (not clobbered by nvme)", m.OTAUpdatePath)
 		}
@@ -726,8 +726,8 @@ func TestApplyOTAUpdate(t *testing.T) {
 
 	t.Run("nvme then sd keeps both distinct", func(t *testing.T) {
 		m := &VersionMetadata{}
-		applyOTAUpdate(m, "nvme", nvmeOTA, "ck-nvme", 10)
-		applyOTAUpdate(m, "sd", sdOTA, "ck-sd", 20)
+		applyOTAUpdate(m, "nvme", nvmeOTA, "ck-nvme", 10, "")
+		applyOTAUpdate(m, "sd", sdOTA, "ck-sd", 20, "")
 		if m.OTAUpdatePath != sdOTA {
 			t.Errorf("OTAUpdatePath = %q, want SD to own the default", m.OTAUpdatePath)
 		}
@@ -738,7 +738,7 @@ func TestApplyOTAUpdate(t *testing.T) {
 
 	t.Run("empty path is a no-op", func(t *testing.T) {
 		m := &VersionMetadata{OTAUpdatePath: sdOTA}
-		applyOTAUpdate(m, "nvme", "", "", 0)
+		applyOTAUpdate(m, "nvme", "", "", 0, "")
 		if m.OTAUpdatePath != sdOTA || m.NVMEOTAUpdatePath != "" {
 			t.Errorf("empty path mutated metadata: %+v", m)
 		}
@@ -1147,5 +1147,23 @@ func TestEDLBundleManifestJSONGivesOlderCLIsNothingToWrite(t *testing.T) {
 	}
 	if got["qcomflash_path"] != "9075.qcomflash.tar.gz" || got["install_mode"] != "edl" {
 		t.Fatalf("bundle not discoverable by a CLI that does know the device: %v", got)
+	}
+}
+
+func TestOTACommitFollowsStorageAndRebuilds(t *testing.T) {
+	var m VersionMetadata
+	applyOTAUpdate(&m, "nvme", "n", "sum1", 10, "first")
+	applyOTAUpdate(&m, "nvme", "n", "sum2", 10, "second")
+	if m.OTACommit != "second" || m.NVMEOTACommit != "second" || m.OTAUpdateChecksum != "sum2" {
+		t.Fatal("stale default after rebuild")
+	}
+	applyOTAUpdate(&m, "sd", "s", "sum3", 20, "sd")
+	applyOTAUpdate(&m, "nvme", "n", "sum4", 10, "third")
+	if m.OTACommit != "sd" || m.NVMEOTACommit != "third" {
+		t.Fatal("crossed storage variants")
+	}
+	applyOTAUpdate(&m, "sd", "s", "sum5", 20, "")
+	if m.OTACommit != "" {
+		t.Fatal("retained commit from previous upload")
 	}
 }

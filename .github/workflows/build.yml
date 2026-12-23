@@ -1327,6 +1327,7 @@ jobs:
       # Signatures first, so a file never sits in the bucket without them.
       - name: Upload files and emit manifest entries
         env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           DEVICE: ${{ matrix.device }}
           MAP: ${{ steps.vars.outputs.map }}
         run: |

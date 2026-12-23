@@ -38,6 +38,7 @@ type ManifestEntry struct {
 	ZstChecksum  string `json:"zst_checksum,omitempty"`
 	ZstSize      int64  `json:"zst_size_bytes,omitempty"`
 
+	OTACommit         string `json:"ota_commit,omitempty"`
 	OTAUpdatePath     string `json:"ota_update_path,omitempty"`
 	OTAUpdateSize     int64  `json:"ota_update_size,omitempty"`
 	OTAUpdateChecksum string `json:"ota_update_checksum,omitempty"`
@@ -148,7 +149,7 @@ func applyManifestEntry(ctx context.Context, logger *logrus.Entry, bucket *stora
 	return updateDeviceManifest(ctx, logger, bucket, prPrefix(entry.PR), entry.Device, entry.Version,
 		entry.FilePath, entry.FileSize, entry.FileChecksum, entry.BmapPath,
 		entry.ZstPath, entry.ZstChecksum, entry.ZstSize,
-		entry.OTAUpdatePath, entry.OTAUpdateSize, entry.OTAUpdateChecksum,
+		entry.OTAUpdatePath, entry.OTAUpdateSize, entry.OTAUpdateChecksum, entry.OTACommit,
 		entry.RecoveryPath, entry.RecoverySize, entry.RecoveryChecksum,
 		entry.FlashpackPath, entry.FlashpackSize, entry.FlashpackChecksum,
 		entry.SBOMPath, entry.SBOMSize, entry.SBOMChecksum,

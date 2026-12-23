@@ -202,6 +202,7 @@ type VersionMetadata struct {
 	PromotedAt         *time.Time `json:"promoted_at,omitempty"`
 	SwappedAt          *time.Time `json:"swapped_at,omitempty"`
 	SwapCount          *int       `json:"swap_count,omitempty"`
+	OTACommit          string     `json:"ota_commit,omitempty"`
 	OTAUpdatePath      string     `json:"ota_update_path,omitempty"`
 	OTAUpdateChecksum  string     `json:"ota_update_checksum,omitempty"`
 	OTAUpdateSizeBytes int64      `json:"ota_update_size_bytes,omitempty"`
@@ -250,6 +251,7 @@ type VersionMetadata struct {
 	// single ota_update_path. The CLI selects
 	// nvme_ota_update_path when the device reports storage_medium=nvme;
 	// otherwise it uses ota_update_path.
+	NVMEOTACommit          string `json:"nvme_ota_commit,omitempty"`
 	NVMEOTAUpdatePath      string `json:"nvme_ota_update_path,omitempty"`
 	NVMEOTAUpdateChecksum  string `json:"nvme_ota_update_checksum,omitempty"`
 	NVMEOTAUpdateSizeBytes int64  `json:"nvme_ota_update_size_bytes,omitempty"`
@@ -2016,6 +2018,7 @@ func main() {
 				ZstPath:           zstPath,
 				ZstChecksum:       zstChecksum,
 				ZstSize:           zstSize,
+				OTACommit:         os.Getenv("PR_HEAD_SHA"),
 				OTAUpdatePath:     otaUpdateUpload.path,
 				OTAUpdateSize:     otaUpdateUpload.size,
 				OTAUpdateChecksum: otaUpdateResult.checksum,
@@ -2345,7 +2348,7 @@ func updateManifests(ctx context.Context, bucket *storage.BucketHandle, prefix, 
 
 	if skipMasterManifest {
 		logger.Info("Updating device manifest (master manifest will be updated by a separate publish job)")
-		if err := updateDeviceManifest(ctx, deviceLogger, bucket, prefix, deviceType, version, filePath, fileSize, fileChecksum, bmapPath, zstPath, zstChecksum, zstSize, otaUpdatePath, otaUpdateSize, otaUpdateChecksum, recoveryPath, recoverySize, recoveryChecksum, flashpackPath, flashpackSize, flashpackChecksum, sbomPath, sbomSize, sbomChecksum, extensions, devkit, builtinDrivers, storage, isNightly); err != nil {
+		if err := updateDeviceManifest(ctx, deviceLogger, bucket, prefix, deviceType, version, filePath, fileSize, fileChecksum, bmapPath, zstPath, zstChecksum, zstSize, otaUpdatePath, otaUpdateSize, otaUpdateChecksum, "", recoveryPath, recoverySize, recoveryChecksum, flashpackPath, flashpackSize, flashpackChecksum, sbomPath, sbomSize, sbomChecksum, extensions, devkit, builtinDrivers, storage, isNightly); err != nil {
 			logger.WithError(err).Fatal("Failed to update device manifest")
 		}
 	} else {
@@ -2367,7 +2370,7 @@ func updateManifests(ctx context.Context, bucket *storage.BucketHandle, prefix, 
 
 		go func() {
 			defer wg.Done()
-			deviceErrChan <- updateDeviceManifest(ctx, deviceLogger, bucket, prefix, deviceType, version, filePath, fileSize, fileChecksum, bmapPath, zstPath, zstChecksum, zstSize, otaUpdatePath, otaUpdateSize, otaUpdateChecksum, recoveryPath, recoverySize, recoveryChecksum, flashpackPath, flashpackSize, flashpackChecksum, sbomPath, sbomSize, sbomChecksum, extensions, devkit, builtinDrivers, storage, isNightly)
+			deviceErrChan <- updateDeviceManifest(ctx, deviceLogger, bucket, prefix, deviceType, version, filePath, fileSize, fileChecksum, bmapPath, zstPath, zstChecksum, zstSize, otaUpdatePath, otaUpdateSize, otaUpdateChecksum, "", recoveryPath, recoverySize, recoveryChecksum, flashpackPath, flashpackSize, flashpackChecksum, sbomPath, sbomSize, sbomChecksum, extensions, devkit, builtinDrivers, storage, isNightly)
 		}()
 
 		go func() {
@@ -2432,21 +2435,26 @@ func setBmapPath(meta *VersionMetadata, storageType, bmapPath string) {
 // "nvme" the artifact also populates ota_update_path as a default, but only
 // when it is unset, so a single-variant NVMe board still exposes an OTA
 // without clobbering a previously published SD/eMMC artifact.
-func applyOTAUpdate(meta *VersionMetadata, storageType, otaPath, otaChecksum string, otaSize int64) {
+func applyOTAUpdate(meta *VersionMetadata, storageType, otaPath, otaChecksum string, otaSize int64, commit string) {
 	if otaPath == "" {
 		return
 	}
 	if storageType == "nvme" {
+		// Refresh the default too if it was mirroring the previous NVMe artifact.
+		mirror := meta.OTAUpdatePath == "" || (meta.OTAUpdatePath == meta.NVMEOTAUpdatePath && meta.OTAUpdateChecksum == meta.NVMEOTAUpdateChecksum)
+		meta.NVMEOTACommit = commit
 		meta.NVMEOTAUpdatePath = otaPath
 		meta.NVMEOTAUpdateChecksum = otaChecksum
 		meta.NVMEOTAUpdateSizeBytes = otaSize
-		if meta.OTAUpdatePath == "" {
+		if mirror {
+			meta.OTACommit = commit
 			meta.OTAUpdatePath = otaPath
 			meta.OTAUpdateChecksum = otaChecksum
 			meta.OTAUpdateSizeBytes = otaSize
 		}
 		return
 	}
+	meta.OTACommit = commit
 	meta.OTAUpdatePath = otaPath
 	meta.OTAUpdateChecksum = otaChecksum
 	meta.OTAUpdateSizeBytes = otaSize
@@ -2801,7 +2809,7 @@ func validateRecoveryPromotion(deviceType string, source VersionMetadata, paths 
 	return nil
 }
 
-func updateDeviceManifest(ctx context.Context, logger *logrus.Entry, bucket *storage.BucketHandle, prefix, deviceType, version, filePath string, fileSize int64, fileChecksum string, bmapPath string, zstPath, zstChecksum string, zstSize int64, otaUpdatePath string, otaUpdateSize int64, otaUpdateChecksum string, recoveryPath string, recoverySize int64, recoveryChecksum string, flashpackPath string, flashpackSize int64, flashpackChecksum string, sbomPath string, sbomSize int64, sbomChecksum string, extensions []ExtensionMetadata, devkit *DevkitMetadata, builtinDrivers []string, storageType string, isNightly bool, aliases ...string) error {
+func updateDeviceManifest(ctx context.Context, logger *logrus.Entry, bucket *storage.BucketHandle, prefix, deviceType, version, filePath string, fileSize int64, fileChecksum string, bmapPath string, zstPath, zstChecksum string, zstSize int64, otaUpdatePath string, otaUpdateSize int64, otaUpdateChecksum, otaCommit string, recoveryPath string, recoverySize int64, recoveryChecksum string, flashpackPath string, flashpackSize int64, flashpackChecksum string, sbomPath string, sbomSize int64, sbomChecksum string, extensions []ExtensionMetadata, devkit *DevkitMetadata, builtinDrivers []string, storageType string, isNightly bool, aliases ...string) error {
 	var published VersionMetadata
 	err := updateVersionMetadata(ctx, logger, bucket, prefix, deviceType, version, isNightly, func(versionMetadata VersionMetadata) (VersionMetadata, error) {
 		// Update release date
@@ -2889,7 +2897,7 @@ func updateDeviceManifest(ctx context.Context, logger *logrus.Entry, bucket *sto
 		// to the NVMe-specific field so storage variants don't clobber each
 		// other (see applyOTAUpdate).
 		if otaUpdatePath != "" {
-			applyOTAUpdate(&versionMetadata, storageType, otaUpdatePath, otaUpdateChecksum, otaUpdateSize)
+			applyOTAUpdate(&versionMetadata, storageType, otaUpdatePath, otaUpdateChecksum, otaUpdateSize, otaCommit)
 			logger.WithFields(logrus.Fields{
 				"storage":      storageType,
 				"ota_path":     otaUpdatePath,
