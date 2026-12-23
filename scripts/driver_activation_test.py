@@ -1306,6 +1306,54 @@ fi
         raw.touch()
         check(raw)
 
+    def stage_fallback(self):
+        raw = self.root / "data/extensions/enabled/test-kernel/card.raw"
+        marker = raw.with_suffix(".raw.fallback")
+        marker.touch()
+        os.link(marker, raw)
+        return raw
+
+    def test_fallback_covers_unusable_builtin(self):
+        for conf in (None, "garbage\n", "version 1.0\n"):
+            with self.subTest(conf=conf):
+                self.reset_builtin()
+                self.with_builtin(conf=conf)
+                raw = self.stage_fallback()
+                result, calls = self.run_apply("")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(Path(os.readlink(self.root / "run/extensions/card.raw")), raw)
+                self.assertIn("modprobe -- newwifi", calls)
+                raw.with_suffix(".raw.fallback").unlink()
+
+    def test_fallback_waits_for_late_card_of_valid_builtin(self):
+        self.with_builtin()
+        self.stage_fallback()
+        device = self.root / "sys/bus/pci/devices/card/device"
+        present = device.read_text()
+        device.write_text("0x1234\n")
+        result, _ = self.run_apply("")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.root / "run/extensions/card.raw").is_symlink())
+        device.write_text(present)
+        result, _ = self.run_late()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        link = self.root / "run/extensions/card.raw"
+        self.assertTrue(os.readlink(link).endswith("opt/wendyos/builtin-drivers/card.raw"))
+
+    def test_disabled_marker_keeps_fallback_hidden(self):
+        disabled = self.root / "data/extensions/disabled"
+        disabled.mkdir(parents=True)
+        (disabled / "card").touch()
+        for conf in ("version 1.0\npci 8086:272b\n", "garbage\n"):
+            with self.subTest(conf=conf):
+                self.reset_builtin()
+                self.with_builtin(conf=conf)
+                raw = self.stage_fallback()
+                result, _ = self.run_apply("")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse((self.root / "run/extensions/card.raw").is_symlink())
+                raw.with_suffix(".raw.fallback").unlink()
+
     def test_data_copy_shadows_builtin(self):
         self.with_builtin()
         (self.root / "data/extensions/enabled/test-kernel/card.raw").touch()
