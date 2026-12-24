@@ -37,7 +37,7 @@ class KernelHardeningSysctlTest(unittest.TestCase):
     def test_base_files_installs_it(self):
         recipe = (BASE_FILES / 'base-files_%.bbappend').read_text()
         self.assertIn('file://' + NAME, recipe)
-        self.assertRegex(recipe, r'install -m 0644 \$\{UNPACKDIR\}/' + re.escape(NAME)
+        self.assertRegex(recipe, r'(?m)^\s*install -m 0644 \$\{UNPACKDIR\}/' + re.escape(NAME)
                          + r' \$\{D\}\$\{sysconfdir\}/sysctl\.d/')
 
     def test_no_other_file_sets_the_same_keys(self):
