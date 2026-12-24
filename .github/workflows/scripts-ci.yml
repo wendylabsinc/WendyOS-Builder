@@ -78,6 +78,8 @@ on:
       - 'classes/*.bbclass'
       - 'conf/**'
       - 'scripts/tmp_noexec_test.py'
+      - 'scripts/security-check.sh'
+      - 'scripts/security_check_test.py'
       - 'recipes-core/systemd/**'
       - 'recipes-core/wendyos-update/**'
       - 'meta-*-extensions/recipes-kernel/linux/**'
@@ -265,6 +267,8 @@ on:
       - 'classes/*.bbclass'
       - 'conf/**'
       - 'scripts/tmp_noexec_test.py'
+      - 'scripts/security-check.sh'
+      - 'scripts/security_check_test.py'
       - 'recipes-core/systemd/**'
       - 'recipes-core/wendyos-update/**'
       - 'meta-*-extensions/recipes-kernel/linux/**'
@@ -671,6 +675,11 @@ jobs:
 
       - name: Check that programs cannot run from /tmp
         run: python3 -m unittest scripts/tmp_noexec_test.py
+
+      - name: Test the security check script
+        run: |
+          shellcheck -s sh scripts/security-check.sh
+          python3 -m unittest scripts/security_check_test.py
 
       - name: Run SensorLink loopback image acceptance tests
         run: python3 -m unittest scripts/check_sensor_loopback_support_test.py
