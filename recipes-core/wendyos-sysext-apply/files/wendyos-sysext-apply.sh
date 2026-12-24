@@ -3,7 +3,7 @@
 #
 # Each image merges only metadata and an inert private payload. Mutable mode supplies the
 # writable /usr layer where eligible payloads are linked into the live module, firmware,
-# and udev paths and where depmod writes its index. Ephemeral discards that derived state
+# udev and CDI paths and where depmod writes its index. Ephemeral discards that derived state
 # on unmerge; no package-selection metadata persists across boots.
 # Idempotent: safe to re-run at boot and after every install.
 #
@@ -32,6 +32,7 @@ ACTIVATIONDIR="/usr/lib/wendyos-driver-activation.d"
 PAYLOADDIR="/usr/lib/wendyos-driver-payloads"
 EXPOSEDMODDIR="/usr/lib/modules/$KVER/updates/wendyos"
 STATEDIR="/usr/lib/wendyos-driver-state"
+CDIDIR="/usr/lib/wendyos-cdi"
 
 # The boot unit and an agent-driven install rewrite the same merge, so only one
 # runs at a time. The guard variable stops the re-exec from recursing.
@@ -259,7 +260,7 @@ snapshot_previous() (
         fi
         while IFS= read -r path; do
             case "$path" in
-                "$EXPOSEDMODDIR/$previous_name/"*|/usr/lib/firmware/*|/usr/lib/udev/rules.d/*) ;;
+                "$EXPOSEDMODDIR/$previous_name/"*|/usr/lib/firmware/*|/usr/lib/udev/rules.d/*|"$CDIDIR"/*) ;;
                 *) echo "wendyos-sysext-apply: invalid prior resource path $path" >&2; return 1 ;;
             esac
             relative=${path#/usr/lib/}
@@ -336,6 +337,11 @@ make_claims() {
         [ -f "$source" ] || continue
         printf 'udev:%s\n' "$(basename "$source")" >> "$package_claims"
     done
+    for source in "$payload/cdi"/*/*.json; do
+        [ -f "$source" ] || continue
+        relative=${source#"$payload/cdi/"}
+        printf 'cdi:%s\n' "${relative%.json}" >> "$package_claims"
+    done
 }
 
 claim_owner() {
@@ -370,6 +376,7 @@ prior_claim() {
         "$EXPOSEDMODDIR/$1/"*) printf 'module:%s\n' "$(module_sysname "$(basename "$2" .ko)")" ;;
         /usr/lib/firmware/*) printf 'firmware:%s\n' "${2#/usr/lib/firmware/}" ;;
         /usr/lib/udev/rules.d/*) printf 'udev:%s\n' "$(basename "$2")" ;;
+        "$CDIDIR"/*) relative=${2#"$CDIDIR/"}; printf 'cdi:%s\n' "${relative%.json}" ;;
         *) return 1 ;;
     esac
 }
@@ -427,6 +434,11 @@ expose_payload() {
     for source in "$payload/udev"/*; do
         [ -f "$source" ] || continue
         expose_one "$source" "/usr/lib/udev/rules.d/$(basename "$source")" "$exposed" || return 1
+    done
+    [ "${3:-}" = without-cdi ] && return 0
+    for source in "$payload/cdi"/*/*.json; do
+        [ -f "$source" ] || continue
+        expose_one "$source" "$CDIDIR/${source#"$payload/cdi/"}" "$exposed" || return 1
     done
 }
 
@@ -954,7 +966,8 @@ rollback_package() {
         # A surviving backport graph cannot coexist with the base Wi-Fi ABI.
         # Restore the candidate's search paths for the surviving graph, without
         # claiming activation success or loading the old ABI underneath it.
-        if ! expose_payload "$name" "$payload" || ! depmod -a "$KVER"; then
+        # No CDI spec: a failed add-on must not advertise its devices.
+        if ! expose_payload "$name" "$payload" without-cdi || ! depmod -a "$KVER"; then
             echo "wendyos-sysext-apply: could not preserve failed candidate exposure for $name" >&2
         fi
         echo "wendyos-sysext-apply: activation rollback incomplete for $name; reboot required" >&2
