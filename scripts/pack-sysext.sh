@@ -14,6 +14,8 @@ set -euo pipefail
 
 err() { echo "pack-sysext: $*" >&2; exit 1; }
 
+SCRIPTDIR=$(cd "$(dirname "$0")" && pwd)
+
 DEVKIT="" DRIVER="" MODULES="" OUT="" DEVICE=""
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -106,7 +108,7 @@ trap 'rm -rf "$STAGE" "$TMP_OUT"' EXIT
 
 # --- payload -------------------------------------------------------------------------
 # Keep the package inert after the sysext merge. wendyos-sysext-apply exposes an eligible
-# package into the canonical module/firmware/udev paths only after hardware matching and
+# package into the canonical module/firmware/udev/CDI paths only after hardware matching and
 # first-wins collision selection. This prevents an installed package for absent hardware
 # from changing depmod's resolution of the base kernel modules.
 shopt -s nullglob
@@ -126,6 +128,9 @@ for m in json.load(open(sys.argv[1])).get("modules_load", []):
     sys.stdout.write(m + "\n")' "$DRIVER/driver.json" > "$CONF"
 # An add-on with nothing to autoload ships no list.
 [ -s "$CONF" ] || rm -f "$CONF"
+
+python3 "$SCRIPTDIR/driver_cdi.py" "$DRIVER/driver.json" "$PAYLOAD" \
+    || err "cannot pack the cdi spec"
 
 # Optional activation metadata lets an add-on replace a base-kernel module stack after
 # the late /data sysext merge. A board's device ID selects a complete replacement for
