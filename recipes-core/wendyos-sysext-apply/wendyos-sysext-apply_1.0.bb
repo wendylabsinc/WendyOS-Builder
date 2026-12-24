@@ -19,6 +19,8 @@ SYSTEMD_SERVICE:${PN} = "wendyos-sysext-apply.service"
 SYSTEMD_AUTO_ENABLE = "enable"
 
 do_install() {
+    install -d ${D}${libdir}/wendyos
+    touch ${D}${libdir}/wendyos/driver-fallback-v1
     install -D -m 0755 ${UNPACKDIR}/wendyos-sysext-apply.sh \
         ${D}${sbindir}/wendyos-sysext-apply.sh
     install -D -m 0644 ${UNPACKDIR}/wendyos-sysext-apply.service \
@@ -27,7 +29,7 @@ do_install() {
         ${D}${systemd_system_unitdir}/wendyos-sysext-apply-late@.service
 }
 
-FILES:${PN} += " \
+FILES:${PN} += "${libdir}/wendyos/driver-fallback-v1 \
     ${sbindir}/wendyos-sysext-apply.sh \
     ${systemd_system_unitdir}/wendyos-sysext-apply.service \
     ${systemd_system_unitdir}/wendyos-sysext-apply-late@.service \

@@ -81,7 +81,8 @@ pci_device_present() {
 
 # Bundled copies are eligible only for a present card, so a board without it never
 # merges. Sidecar grammar: at most 4096 bytes and 32 lines, `version <token>` once,
-# at least one `pci <vvvv:dddd>`, nothing else.
+# at least one `pci <vvvv:dddd>`, nothing else. Returns 2 for a sound copy whose card
+# is absent, 1 for one that is disabled or unusable.
 builtin_eligible() (
     name=$1
     sidecar="$BUILTIN/$name.conf"
@@ -121,8 +122,16 @@ builtin_eligible() (
         echo "wendyos-sysext-apply: malformed builtin sidecar for $name" >&2
         return 1
     fi
-    [ "$matched" = 1 ]
+    [ "$matched" = 1 ] || return 2
 )
+
+# A card can enumerate after this run, so its absence keeps the fallback hidden.
+builtin_hides_fallback() {
+    [ -f "$BUILTIN/$1.raw" ] || return 1
+    [ ! -e "$DISABLED/$1" ] || return 0
+    builtin_eligible "$1"
+    [ "$?" != 1 ]
+}
 
 # Buckets, in precedence order: this kernel, then add-ons pinning none, then the
 # pre-keyed flat layout (this script runs long before the agent that migrates it).
@@ -168,6 +177,11 @@ for link in "$RUNDIR"/*; do
 done
 for raw in "$ENABLED/$KVER"/*.raw "$ENABLED/any"/*.raw "$ENABLED"/*.raw; do
     [ -e "$raw" ] || continue
+    # A same-kernel OTA fallback belongs to a slot without a sound builtin.
+    # A normal install replaces the inode, so it still wins.
+    if [ "$raw" -ef "$raw.fallback" ] && builtin_hides_fallback "$(basename "$raw" .raw)"; then
+        continue
+    fi
     # First wins: -sf would let a later bucket override the kernel-specific copy.
     link="$RUNDIR/$(basename "$raw")"
     [ -e "$link" ] || ln -s "$raw" "$link"
