@@ -636,6 +636,7 @@ A board needs two things:
 | [sudo](docs/security-sudo.md) | Local administrator authentication |
 | [Kernel settings](docs/security-kernel-settings.md) | What unprivileged processes cannot read |
 | [Kernel crashes](docs/kernel-crashes.md) | Automatic restart |
+| [Features turned off](docs/security-unused-features.md) | Ctrl-Alt-Del, core dumps, unused protocols |
 | [Game controllers](docs/game-controller-support.md) | Native controller support |
 | [V4L2 and ALSA loopback](docs/v4l2loopback-support.md) | Virtual camera and audio devices |
 | [CI](ci/README.md) | Where the CI runner image lives |
