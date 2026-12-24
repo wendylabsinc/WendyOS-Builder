@@ -638,6 +638,7 @@ A board needs two things:
 | [Kernel crashes](docs/kernel-crashes.md) | Automatic restart |
 | [Features turned off](docs/security-unused-features.md) | Ctrl-Alt-Del, core dumps, unused protocols |
 | [Network settings](docs/security-network-settings.md) | Redirects, router advertisements, forwarding |
+| [Temporary folders](docs/security-temp-filesystems.md) | No programs from `/tmp`, `/var/tmp` and `/dev/shm` |
 | [Game controllers](docs/game-controller-support.md) | Native controller support |
 | [V4L2 and ALSA loopback](docs/v4l2loopback-support.md) | Virtual camera and audio devices |
 | [CI](ci/README.md) | Where the CI runner image lives |
