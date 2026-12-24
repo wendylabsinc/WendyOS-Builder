@@ -8,14 +8,11 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 INC = ROOT / 'recipes-kernel/linux/yama.inc'
-# Jetson kernels already run Yama; the UNO Q uses the Qualcomm bbappend.
-BBAPPENDS = [
-    'meta-qcom-extensions/recipes-kernel/linux/linux-qcom-next_%.bbappend',
-    'meta-rockchip-extensions/recipes-kernel/linux/linux-yocto_%.bbappend',
-    'meta-rpi-extensions/recipes-kernel/linux/linux-raspberrypi_%.bbappend',
-    'meta-vm-extensions/recipes-kernel/linux/linux-yocto_%.bbappend',
-    'meta-x86-extensions/recipes-kernel/linux/linux-yocto_%.bbappend',
-]
+# Layers that need no yama.inc of their own.
+EXEMPT = {
+    'meta-arduino-extensions': 'its kernel also gets the Qualcomm bbappend',
+    'meta-tegra-extensions-jp7': 'Jetson kernels already run Yama',
+}
 YAMA = 'CONFIG_SECURITY_YAMA=y\n'
 
 
@@ -46,9 +43,22 @@ class YamaKernelContractTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, lsm)
             self.assertIn('CONFIG_LSM', result.stderr)
 
-    def test_every_kernel_without_yama_requires_it(self):
-        for name in BBAPPENDS:
-            self.assertRegex((ROOT / name).read_text(), r'(?m)^require recipes-kernel/linux/yama\.inc$', name)
+    def test_every_kernel_requires_it(self):
+        kernels = [path.relative_to(ROOT) for path in
+                   ROOT.glob('meta-*/recipes-kernel/linux/linux-*.bbappend')]
+        self.assertTrue(kernels)
+        self.assertLessEqual(set(EXEMPT), {path.parts[0] for path in kernels}, 'stale exemption')
+        for path in sorted(kernels):
+            if path.parts[0] not in EXEMPT:
+                with self.subTest(kernel=str(path)):
+                    self.assertRegex((ROOT / path).read_text(),
+                                     r'(?m)^require recipes-kernel/linux/yama\.inc$')
+
+    def test_the_build_runs_the_check(self):
+        inc = INC.read_text()
+        self.assertRegex(inc, r'(?m)^SRC_URI \+= "file://yama\.cfg"$')
+        self.assertRegex(inc, r'(?m)^do_configure\[postfuncs\] \+= "wendyos_check_yama"$')
+        self.assertIn(YAMA, (INC.parent / 'yama/yama.cfg').read_text())
 
     def test_the_pi_starts_yama(self):
         layer = ROOT / 'meta-rpi-extensions/recipes-kernel/linux'
