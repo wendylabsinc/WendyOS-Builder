@@ -95,6 +95,8 @@ on:
       - 'classes/native-driver-check.bbclass'
       - 'scripts/pack-sysext.sh'
       - 'scripts/pack_sysext_test.py'
+      - 'scripts/driver_cdi.py'
+      - 'scripts/driver_cdi_test.py'
       - 'scripts/driver_supports_device.py'
       - 'scripts/driver_supports_device_test.py'
       - 'scripts/driver_activation_test.py'
@@ -260,6 +262,8 @@ on:
       - 'classes/native-driver-check.bbclass'
       - 'scripts/pack-sysext.sh'
       - 'scripts/pack_sysext_test.py'
+      - 'scripts/driver_cdi.py'
+      - 'scripts/driver_cdi_test.py'
       - 'scripts/driver_supports_device.py'
       - 'scripts/driver_supports_device_test.py'
       - 'scripts/driver_activation_test.py'
@@ -646,6 +650,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y squashfs-tools
           python3 -m unittest scripts/pack_sysext_test.py
+
+      - name: Run driver cdi validator tests
+        run: python3 -m unittest scripts/driver_cdi_test.py
 
       - name: Run driver devkit selection tests
         run: python3 -m unittest scripts/driver_devkit_test.py
