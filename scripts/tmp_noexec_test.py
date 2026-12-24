@@ -54,6 +54,12 @@ class TmpNoexecTest(unittest.TestCase):
         # Options= replaces the whole line, so the upstream limits must be here too.
         self.assertLessEqual(WANTED | {'mode=1777', 'size=50%%', 'nr_inodes=1m'}, set(options[0].split(',')))
 
+    def test_raspberry_pi_keeps_tmp_in_ram(self):
+        # Without volatile-tmp in this list, OE-core removes tmp.mount from the image.
+        files = [*(ROOT / 'classes').glob('*.bbclass'), *(ROOT / 'conf').rglob('*.inc'), *(ROOT / 'conf').rglob('*.conf')]
+        lines = [line for path in files for line in path.read_text().splitlines() if line.lstrip().startswith('FILESYSTEM_PERMS_TABLES')]
+        self.assertEqual([line for line in lines if ':remove' not in line or 'volatile-tmp' in line], [])
+
 
 if __name__ == '__main__':
     unittest.main()
