@@ -11,9 +11,9 @@
 #
 # /boot is the shared EFI System Partition (GRUB + grub.cfg + grubenv). It must
 # stay mounted: the wendyos-update grubenv connector edits /boot/EFI/BOOT/grubenv
-# via grub-editenv to flip slots and arm a trial. Referenced by LABEL, not a
-# per-build PARTUUID, since an OTA writes only the rootfs slot and never
-# re-partitions.
+# via grub-editenv to flip slots and arm a trial. Mounted through
+# /dev/wendyos/boot, the boot partition of the disk / is on: a label or name
+# alone also matches the boot partition of a second WendyOS disk.
 #
 # Only /var/volatile and /boot are mounted here. /data and /config are mounted by
 # systemd units instead: data.mount from data-mount and config.mount from
@@ -25,4 +25,4 @@
 # last partition and patch0.xml patches its end LBA from the device's real
 # NUM_DISK_SECTORS.
 tmpfs                   /var/volatile  tmpfs  defaults                 0 0
-LABEL=boot              /boot          vfat   defaults,nofail          0 2
+/dev/wendyos/boot       /boot          vfat   defaults,nofail          0 2

@@ -1,6 +1,6 @@
 # Image check shared by the boards whose fstab mounts /dev/wendyos/<name> links
-# (Raspberry Pi, Rockchip, the x86 PC and the VMs). Inherited by wendyos-image
-# on those boards.
+# (Raspberry Pi, Rockchip, the x86 PC, the VMs and the Qualcomm boards).
+# Inherited by wendyos-image on those boards.
 
 # Every /dev/wendyos/<name> that fstab mounts needs a udev rule in the image
 # that creates it. Without the rule the mount never happens and nothing fails.

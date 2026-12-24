@@ -1,6 +1,6 @@
 SUMMARY = "WendyOS A/B partition tables for Qualcomm Dragonwing"
 DESCRIPTION = "Generates the GPT binaries and QDL flashing scripts for the WendyOS \
-A/B layout (efi + config + rootfsA + rootfsB + data) from files/partitions.conf, \
+A/B layout (ESP + config + rootfsA + rootfsB + data) from files/partitions.conf, \
 using meta-qcom's qcom-ptool. Replaces upstream qcom-partition-conf, which ships a \
 pre-generated single-rootfs layout; select it with \
 QCOM_PARTITION_CONF = \"wendyos-partition-conf\" in the machine conf."
@@ -23,33 +23,32 @@ PACKAGE_ARCH = "${MACHINE_ARCH}"
 
 # Staged for wendyos-grub-ab, which takes the slot numbers from this layout.
 do_install() {
-    install -D -m 0644 ${UNPACKDIR}/partitions.conf ${D}/sysroot-only/wendyos/partitions.conf
+    install -D -m 0644 ${B}/out/partitions.conf ${D}/sysroot-only/wendyos/partitions.conf
 }
 
 # Must match where image_types_qcom looks for these files, or the flash package
 # ships without a GPT.
 WENDYOS_PARTITION_SUBDIR ?= "${QCOM_PARTITION_FILES_SUBDIR}"
 
-# Fail loudly at build time if the declared slot size and the pinned rootfs size
-# ever drift apart. Silent drift would produce an image that does not fit its slot
-# and would only surface as a corrupt device after flashing.
-do_compile[vardeps] += "WENDYOS_ROOTFS_SIZE_KB"
 do_compile() {
     conf="${UNPACKDIR}/partitions.conf"
 
-    for slot in rootfsA rootfsB; do
-        declared=$(sed -n "s/.*--name=${slot} --size=\([0-9]*\)KB.*/\1/p" "${conf}")
-        if [ -z "${declared}" ]; then
-            bbfatal "wendyos-partition-conf: no --size found for ${slot} in partitions.conf"
-        fi
-        if [ "${declared}" != "${WENDYOS_ROOTFS_SIZE_KB}" ]; then
-            bbfatal "wendyos-partition-conf: ${slot} is ${declared}KB but WENDYOS_ROOTFS_SIZE_KB is ${WENDYOS_ROOTFS_SIZE_KB}KB; the A/B slot must equal the pinned rootfs image size exactly"
-        fi
-    done
+    if [ -z "${WENDYOS_BOOT_PARTNAME}" ]; then
+        bbfatal "wendyos-partition-conf: WENDYOS_BOOT_PARTNAME is empty; the machine conf must state the name of the boot partition"
+    fi
+
+    if [ -z "${WENDYOS_ROOTFS_SIZE_KB}" ]; then
+        bbfatal "wendyos-partition-conf: WENDYOS_ROOTFS_SIZE_KB is empty; conf/distro/include/wendyos-rootfs-size.inc sets it, and that file is read only when WENDYOS_OTA is 'wendy'"
+    fi
 
     install -d ${B}/out
     cd ${B}/out
-    cp "${conf}" .
+    sed -e 's|@WENDYOS_BOOT_PARTNAME@|${WENDYOS_BOOT_PARTNAME}|g' \
+        -e 's|@WENDYOS_ROOTFS_SIZE_KB@|${WENDYOS_ROOTFS_SIZE_KB}|g' \
+        "${conf}" > partitions.conf
+    if grep -q '@[A-Z_]*@' partitions.conf; then
+        bbfatal "wendyos-partition-conf: partitions.conf still has an unsubstituted placeholder"
+    fi
     qcom-ptool gen_partition -i partitions.conf -o partitions.xml
     qcom-ptool ptool -x partitions.xml
 }

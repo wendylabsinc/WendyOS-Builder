@@ -20,7 +20,8 @@ LINKS_CLASS = ROOT / "classes/wendyos-links-check.bbclass"
 LINK_IMAGES = (ROOT / "meta-rpi-extensions/recipes-core/images/wendyos-image.bbappend",
                ROOT / "conf/distro/include/rockchip-image.inc",
                ROOT / "conf/distro/include/x86-image.inc",
-               ROOT / "conf/distro/include/vm-image.inc")
+               ROOT / "conf/distro/include/vm-image.inc",
+               ROOT / "conf/distro/include/qcom-image.inc")
 LINK_RULES = ("99-wendyos-boot.rules", "99-wendyos-config.rules", "99-wendyos-data.rules")
 PI_PARTITIONS = ("boot", "config", "rootfsA", "rootfsB", "data")
 
@@ -95,14 +96,22 @@ class BootLinkTests(unittest.TestCase):
                         if not line.startswith("#"))
         self.assertEqual([key.strip() for key in rule.split(",")], [
             'ACTION!="remove"', 'SUBSYSTEM=="block"', 'ENV{ID_PART_ENTRY_SCHEME}=="gpt"',
-            'ENV{ID_PART_ENTRY_NAME}=="boot"', 'PROGRAM="/usr/sbin/root-disk-part boot %k"',
+            'ENV{ID_PART_ENTRY_NAME}=="@WENDYOS_BOOT_PARTNAME@"',
+            'PROGRAM="/usr/sbin/root-disk-part @WENDYOS_BOOT_PARTNAME@ %k"',
             'SYMLINK+="wendyos/boot"'])
 
     @unittest.skipUnless(udevadm_can_verify(), "udevadm verify is not available")
     def test_rule_passes_udevadm_verify(self):
-        result = subprocess.run(["udevadm", "verify", "--resolve-names=never", "--no-summary",
-                                 str(RULE)], text=True, capture_output=True, check=False)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # The recipe fills in the board's name, so verify the rule as it ships.
+        for name in ("boot", "efi"):
+            with self.subTest(name=name):
+                rule = self.root / name / RULE.name
+                rule.parent.mkdir()
+                rule.write_text(RULE.read_text().replace("@WENDYOS_BOOT_PARTNAME@", name))
+                result = subprocess.run(["udevadm", "verify", "--resolve-names=never",
+                                         "--no-summary", str(rule)],
+                                        text=True, capture_output=True, check=False)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_gpt_pi_fstab_mounts_boot_through_the_link(self):
         self.assertEqual(self.boot_lines("rpi-wendy-fstab"),
@@ -113,6 +122,10 @@ class BootLinkTests(unittest.TestCase):
             with self.subTest(fstab=fstab):
                 self.assertEqual(self.boot_lines(fstab),
                                  [["/dev/wendyos/boot", "/boot", "vfat", "defaults,nofail", "0", "2"]])
+
+    def test_qcom_fstab_mounts_boot_through_the_link(self):
+        self.assertEqual(self.boot_lines("qcom-wendy-fstab"),
+                         [["/dev/wendyos/boot", "/boot", "vfat", "defaults,nofail", "0", "2"]])
 
     def test_mbr_pi_fstab_keeps_the_label(self):
         self.assertEqual(self.boot_lines("rpi-wendy-mbr-fstab"),
@@ -152,6 +165,10 @@ class FstabLinkCheckTests(unittest.TestCase):
             with self.subTest(fstab=fstab):
                 result = self.run_check((FSTABS / fstab).read_text(), self.shipped(*LINK_RULES))
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_shipped_qcom_fstab_and_rules_pass(self):
+        result = self.run_check((FSTABS / "qcom-wendy-fstab").read_text(), self.shipped(*LINK_RULES))
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_missing_boot_rule_fails_the_build(self):
         result = self.run_check((FSTABS / "rpi-wendy-fstab").read_text(),

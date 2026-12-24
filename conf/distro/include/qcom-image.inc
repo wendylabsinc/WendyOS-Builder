@@ -3,6 +3,7 @@
 
 inherit sensor-loopback-check
 inherit native-driver-check
+inherit wendyos-links-check
 
 # SensorLink mounts remote cameras and microphones as local V4L2/ALSA devices.
 # Hard image requirements apply to every qcom-wendyos target, including boards
@@ -41,8 +42,9 @@ WENDYOS_QCOM_OTA_INSTALL = " \
 # The DTB must travel with the kernel, inside the rootfs slot. Supplied with none,
 # the kernel inherits the one UEFI installs from dtb_a -- the vendor DTB for
 # Qualcomm Linux's 6.6 kernel, which lacks the UFS regulator bindings this 7.2
-# kernel expects, so the controller never probes and rootwait hangs forever with no
-# error. In the slot rather than the ESP also keeps an OTA a single-partition write.
+# kernel expects, so the controller never probes and the root partition never
+# appears: the initramfs waits 60 seconds for it and then restarts the board.
+# In the slot rather than the ESP also keeps an OTA a single-partition write.
 IMAGE_INSTALL:append = " kernel-devicetree"
 
 # meta-qcom's kernel builds the Wi-Fi, EEPROM and Ethernet PHY modules but installs
