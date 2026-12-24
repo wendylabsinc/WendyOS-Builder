@@ -133,6 +133,9 @@ on:
       - 'recipes-core/initrdscripts/initramfs-module-rootwait_1.0.bb'
       - 'recipes-core/initrdscripts/initramfs-module-rootwait/**'
       - 'scripts/uart_login_gate_test.py'
+      - 'scripts/kernel_hardening_sysctl_test.py'
+      - 'recipes-core/base-files/base-files_%.bbappend'
+      - '**/sysctl.d/*.conf'
       - 'recipes-core/base-files/files/rpi-wendy*-fstab'
       - 'recipes-core/base-files/files/x86-wendy-fstab'
       - 'recipes-core/base-files/files/vm-wendy-fstab'
@@ -299,6 +302,9 @@ on:
       - 'recipes-core/initrdscripts/initramfs-module-rootwait_1.0.bb'
       - 'recipes-core/initrdscripts/initramfs-module-rootwait/**'
       - 'scripts/uart_login_gate_test.py'
+      - 'scripts/kernel_hardening_sysctl_test.py'
+      - 'recipes-core/base-files/base-files_%.bbappend'
+      - '**/sysctl.d/*.conf'
       - 'recipes-core/base-files/files/rpi-wendy*-fstab'
       - 'recipes-core/base-files/files/x86-wendy-fstab'
       - 'recipes-core/base-files/files/vm-wendy-fstab'
@@ -611,6 +617,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y nftables
           sudo env WENDY_TEST_NAN_FIREWALL=1 python3 -m unittest scripts/wendy_nan_firewall_test.py -v
+
+      - name: Check the kernel hardening settings
+        run: python3 -m unittest scripts/kernel_hardening_sysctl_test.py
 
       - name: Run mesh kernel image acceptance tests
         run: python3 -m unittest scripts/check_mesh_kernel_support_test.py scripts/mesh_local_contract_test.py
