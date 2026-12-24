@@ -105,8 +105,11 @@ SRC_URI = "git://${GO_IMPORT};protocol=https;branch=main;destsuffix=${GO_SRCURI_
 # 347a3c1 (main, wendyos-update#16): a rollback to the running slot withdraws
 # BootChainFwNext instead of requesting that slot again, so the capsule check
 # no longer refuses every later install until a reboot.
-# Require driver approval before the updater can activate the new slot.
-SRCREV = "1f6345fd268abf446edcdc58d70ed90b06f9e950"
+#
+# b1755b5 (main, wendyos-update#18 to #20): status reports each slot's build
+# ID, install can wait for a driver check (opt-in `--driver-gate`), `switch`
+# refuses a slot whose install did not finish, and zstd gets security fixes.
+SRCREV = "b1755b562143670b180eed75a6acff714d33db6f"
 
 inherit go-mod systemd
 
