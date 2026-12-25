@@ -108,15 +108,20 @@ class TimesyncPersistenceTest(unittest.TestCase):
         (self.root / "lib").symlink_to("usr/lib")
         install_recipe("systemd-mount-timesync", self.root)
         for unit in ("recipes-core/data-mount/files/data.mount",
-                     "recipes-support/data-device/files/wendyos-data.service"):
+                     "recipes-support/data-device/files/wendyos-data.service",
+                     "recipes-core/systemd-conf/files/var-log.mount"):
             shutil.copy(REPO / unit, self.root / UNITDIR / Path(unit).name)
+        flush = self.root / UNITDIR / "systemd-journal-flush.service.d"
+        flush.mkdir()
+        shutil.copy(REPO / "recipes-core/systemd-conf/files/journal-flush-after-clock.conf", flush)
         # Enable them as systemd.bbclass does: only the [Install] wants link pulls
         # the prep service into the data.mount transaction.
         subprocess.run(["systemctl", "--quiet", f"--root={self.root}", "enable",
-                        "data.mount", "wendyos-data.service"], check=True)
+                        "data.mount", "wendyos-data.service", "var-log.mount"], check=True)
         # verify checks executables exist but never runs them. Avoid depending
         # on target-specific /usr/sbin helpers being installed on the test host.
-        for path in ("usr/bin/install", "usr/bin/chown", "usr/sbin/wendyos-data.sh",
+        for path in ("usr/bin/install", "usr/bin/chown", "usr/bin/journalctl",
+                     "usr/bin/systemd-tmpfiles", "usr/sbin/wendyos-data.sh",
                      "usr/lib/systemd/systemd-timesyncd", "bin/true"):
             executable = self.root / path
             executable.parent.mkdir(parents=True, exist_ok=True)
@@ -129,12 +134,17 @@ class TimesyncPersistenceTest(unittest.TestCase):
             if path.exists():
                 text = re.sub(r"^(Exec\w+)=.*$", r"\1=/bin/true", path.read_text(), flags=re.M)
                 path.write_text(text)
+        # The images ship PrivateTmp=disconnected (systemd 257 and newer). "yes" would
+        # add After=systemd-tmpfiles-setup.service, and a cycle through the flush.
+        timesyncd = self.root / UNITDIR / "systemd-timesyncd.service"
+        timesyncd.write_text(re.sub(r"^PrivateTmp=.*$", "PrivateTmp=no", timesyncd.read_text(), flags=re.M))
         # Force ASCII glyphs: the "-> Unit" dump header parsed below otherwise
         # depends on the systemd version and locale.
         result = subprocess.run([
             "systemd-analyze", "verify", "--man=no", f"--root={self.root}",
             "systemd-timesyncd.service", "var-lib-systemd-timesync.mount",
-            "wendyos-timesync-state.service",
+            "wendyos-timesync-state.service", "systemd-journal-flush.service",
+            "systemd-tmpfiles-setup.service", "systemd-sysusers.service",
         ], text=True, capture_output=True, env={
             **os.environ, "SYSTEMD_LOG_LEVEL": "debug",
             # Newer systemd uses Unicode arrows in unit dumps. Keep the
@@ -145,6 +155,11 @@ class TimesyncPersistenceTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, output)
         # Without the prep service in the transaction the cycle check is vacuous.
         self.assertIn("Installed new job wendyos-data.service/start", output)
+        self.assertIn("Installed new job systemd-journal-flush.service/start", output)
+        flush = output.split("-> Unit systemd-journal-flush.service:", 1)[1].split("-> Unit ", 1)[0]
+        self.assertRegex(flush, r"After: systemd-timesyncd\.service")
+        self.assertRegex(flush, r"After: var-log\.mount")
+        self.assertRegex(flush, r"Before: systemd-tmpfiles-setup\.service")
         # Check the resolved dependencies, not just the drop-in text:
         # StateDirectory= can silently turn Wants= into an implicit Requires=.
         service = output.split("-> Unit systemd-timesyncd.service:", 1)[1].split("-> Unit ", 1)[0]

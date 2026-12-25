@@ -1,0 +1,15 @@
+[Unit]
+Description=Delete the logs of older OS versions
+After=systemd-journal-flush.service
+ConditionPathIsMountPoint=/var/log
+ConditionPathIsDirectory=/var/log/journal
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/wendyos-journal-cleanup /var/log/journal @JOURNAL_MAX_MB@
+Nice=19
+IOSchedulingClass=idle
+ProtectSystem=strict
+ReadWritePaths=/var/log/journal
+PrivateNetwork=yes
+NoNewPrivileges=yes

@@ -218,7 +218,8 @@ To change a setting, add a line to `build/conf/local.conf`, for example
 | `WENDYOS_DEBUG_UART` | `0` | Kernel and boot messages on the serial console. |
 | `WENDYOS_USB_GADGET` | per board | Networking and a serial port over the board's USB device port. |
 | `WENDYOS_USB_NET_MODE` | `link-local` | How the USB network gets addresses: `link-local`, `dhcp-client` or `dhcp-server`. |
-| `WENDYOS_PERSIST_JOURNAL_LOGS` | per board | Keeps logs on `/data` across reboots. |
+| `WENDYOS_PERSIST_JOURNAL_LOGS` | `1` | Keeps logs on `/data` across reboots. |
+| `WENDYOS_JOURNAL_MAX_MB` | `512`; `128` on Raspberry Pi and Orange Pi | Size limit of these logs, in MiB. See [logs](docs/logs.md). |
 | `WENDYOS_DATA_ENCRYPTED` | `1` on Jetson and x86 | Adds support for encrypting `/data` (LUKS2, key sealed to the TPM). See below. |
 | `WENDYOS_NVIDIA_DGPU` | `1` on x86 | Adds the NVIDIA GPU driver stack. |
 | `WENDYOS_BUILDKIT` | `1`; `0` on Pi 3, UNO Q and VMs | Adds BuildKit, so the device can be a build host. |
@@ -639,6 +640,7 @@ A board needs two things:
 | [Features turned off](docs/security-unused-features.md) | Ctrl-Alt-Del, core dumps, unused protocols |
 | [Network settings](docs/security-network-settings.md) | Redirects, router advertisements, forwarding |
 | [Temporary folders](docs/security-temp-filesystems.md) | No programs from `/tmp`, `/var/tmp` and `/dev/shm` |
+| [Logs](docs/logs.md) | Where logs are, and how long they stay |
 | [Security check](docs/security-check.md) | Check these settings on a running device |
 | [Game controllers](docs/game-controller-support.md) | Native controller support |
 | [V4L2 and ALSA loopback](docs/v4l2loopback-support.md) | Virtual camera and audio devices |

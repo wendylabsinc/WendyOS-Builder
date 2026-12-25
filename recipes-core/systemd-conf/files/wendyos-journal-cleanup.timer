@@ -1,0 +1,9 @@
+[Unit]
+Description=Delete the logs of older OS versions after each start
+
+[Timer]
+# Late enough not to slow down the start. New folders appear only with an update.
+OnBootSec=5min
+
+[Install]
+WantedBy=timers.target

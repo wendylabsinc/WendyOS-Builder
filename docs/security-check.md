@@ -25,5 +25,6 @@ set when the boot check ends.
 | Features that are off | [Features turned off](security-unused-features.md) |
 | Network | [Network settings](security-network-settings.md) |
 | Temporary folders | [Temporary folders](security-temp-filesystems.md) |
+| Logs | [Logs](logs.md) |
 
 This is not a full STIG scan. It covers only the settings in these pages.

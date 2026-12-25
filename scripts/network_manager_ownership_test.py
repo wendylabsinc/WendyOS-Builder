@@ -24,6 +24,7 @@ class NetworkOwnershipTest(unittest.TestCase):
                         'systemd_system_unitdir': '/usr/lib/systemd/system',
                         'WENDYOS_NET_MANAGER': manager,
                         'WENDYOS_PERSIST_JOURNAL_LOGS': journal,
+                        'WENDYOS_JOURNAL_MAX_MB': '128', 'libexecdir': '/usr/libexec',
                     }
                     script = re.sub(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}', lambda m: values[m[1]], body)
                     subprocess.run(['sh', '-eu'], input=script, text=True, check=True)
@@ -47,11 +48,26 @@ class NetworkOwnershipTest(unittest.TestCase):
                         expected.update({
                             'usr/lib/systemd/journald.conf.d/10-wendyos-persistent.conf': 'journald-persistent.conf',
                             'usr/lib/systemd/system/var-log.mount': 'var-log.mount',
+                            'usr/lib/systemd/system/systemd-journal-flush.service.d/10-wendyos-clock.conf': 'journal-flush-after-clock.conf',
+                            'usr/lib/systemd/system/wendyos-journal-cleanup.service': 'wendyos-journal-cleanup.service',
+                            'usr/lib/systemd/system/wendyos-journal-cleanup.timer': 'wendyos-journal-cleanup.timer',
+                            'usr/libexec/wendyos-journal-cleanup': 'wendyos-journal-cleanup.sh',
                         })
                     self.assertEqual(installed.keys(), expected.keys())
                     for target, source in expected.items():
-                        self.assertEqual(installed[target].read_bytes(), (FILES / source).read_bytes())
-                        self.assertEqual(installed[target].stat().st_mode & 0o777, 0o644)
+                        self.assertEqual(installed[target].read_text(), (FILES / source).read_text().replace('@JOURNAL_MAX_MB@', '128'))
+                        self.assertEqual(installed[target].stat().st_mode & 0o777, 0o755 if source.endswith('.sh') else 0o644)
+                    # The build stops at a file that no package lists. The first four are from OE-core.
+                    packaged = [f'usr/lib/systemd/{name}.d' for name in ('journald.conf', 'logind.conf', 'system.conf')]
+                    packaged += ['usr/lib/systemd/network']
+                    listed = re.search(r'^FILES:\$\{PN\} \+= "(.*?)"', recipe, re.M | re.S)[1].replace('\\', '').split()
+                    packaged += [re.sub(r'\$\{(\w+)\}', lambda m: values[m[1]], name).strip('/') for name in listed]
+                    if journal == '1':
+                        units = re.search(r"^SYSTEMD_SERVICE:.*?'([^']*)'", recipe, re.M)[1].split()
+                        self.assertEqual(units, ['var-log.mount', 'wendyos-journal-cleanup.timer'])
+                        packaged += ['usr/lib/systemd/system/' + unit for unit in units]
+                    for target in installed:
+                        self.assertTrue(any(target == name or target.startswith(name + '/') for name in packaged), target)
                     # Evaluate only the recipe's conditional source selections,
                     # to catch an installed drop-in missing from fetched inputs.
                     class Data:
