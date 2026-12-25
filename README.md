@@ -634,6 +634,7 @@ A board needs two things:
 | [Layer pins](docs/layer-pins.md) | Pinned layer commits and per-board overrides |
 | [Build cache](docs/build-cache.md) | How CI caches downloads and sstate |
 | [sudo](docs/security-sudo.md) | Local administrator authentication |
+| [Kernel settings](docs/security-kernel-settings.md) | What unprivileged processes cannot read |
 | [Game controllers](docs/game-controller-support.md) | Native controller support |
 | [V4L2 and ALSA loopback](docs/v4l2loopback-support.md) | Virtual camera and audio devices |
 | [CI](ci/README.md) | Where the CI runner image lives |

@@ -115,7 +115,7 @@ cat /sys/fs/cgroup/system.slice/containerd.service/memory.pressure
 ### Out of Memory (OOM) Events
 ```bash
 # Check kernel OOM logs
-dmesg | grep -i "out of memory\|oom"
+sudo dmesg | grep -i "out of memory\|oom"
 
 # Check swap usage
 free -h
