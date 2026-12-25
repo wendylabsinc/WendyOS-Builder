@@ -47,9 +47,8 @@ WENDYOS_KERNEL_MEM_MAX ?= "${@'0x05200000' if d.getVar('WENDYOS_RPI_UBOOT') == '
 # ride in the boot FAT).
 WENDYOS_UPDATE_BOOTLOADER ?= "0"
 WENDYOS_EFI_DEBUG ?= "0"
-# Persistent journal can be turned on once /data is verified to be mounted
-# correctly; default off for now to preserve existing behavior.
-WENDYOS_PERSIST_JOURNAL_LOGS ?= "0"
+# SD-card boards: keep less.
+WENDYOS_JOURNAL_MAX_MB ?= "128"
 WENDYOS_MDNS_INTERFACES ?= ""
 WENDYOS_DEBUG ?= "0"
 

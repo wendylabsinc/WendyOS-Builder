@@ -142,6 +142,7 @@ on:
       - 'recipes-connectivity/wpa-supplicant/**'
       - 'recipes-core/systemd-conf/**'
       - 'scripts/network_manager_ownership_test.py'
+      - 'scripts/logs_on_disk_test.py'
       - 'scripts/networkmanager_config_test.py'
       - 'tests/nm-transient-psk/**'
       - 'meta-arduino-extensions/recipes-connectivity/wendyos-radio-addr/files/*.sh'
@@ -331,6 +332,7 @@ on:
       - 'recipes-connectivity/wpa-supplicant/**'
       - 'recipes-core/systemd-conf/**'
       - 'scripts/network_manager_ownership_test.py'
+      - 'scripts/logs_on_disk_test.py'
       - 'scripts/networkmanager_config_test.py'
       - 'tests/nm-transient-psk/**'
       - 'meta-arduino-extensions/recipes-connectivity/wendyos-radio-addr/files/*.sh'
@@ -675,6 +677,11 @@ jobs:
 
       - name: Check that programs cannot run from /tmp
         run: python3 -m unittest scripts/tmp_noexec_test.py
+
+      - name: Check that logs stay on the disk
+        run: |
+          shellcheck -s sh recipes-core/systemd-conf/files/wendyos-journal-cleanup.sh
+          python3 -m unittest scripts/logs_on_disk_test.py
 
       - name: Test the security check script
         run: |

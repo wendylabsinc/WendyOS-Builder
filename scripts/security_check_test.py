@@ -13,6 +13,8 @@ MASK = 'systemctl show -p LoadState --value ctrl-alt-del.target'
 BURST = 'systemctl show -p CtrlAltDelBurstAction --value'
 FIREWALL = 'ip6tables -w 5 -S FORWARD'
 MOUNT = 'findmnt -T %s -no OPTIONS'
+LOGS = 'findmnt -M /var/log -no FSTYPE'
+JOURNAL = f'var/log/journal/{"a" * 32}/system.journal'
 DUMPS = 'usr/lib/systemd/coredump.conf.d/10-wendyos-no-core-dumps.conf'
 DROP_RULE = '-A FORWARD -m comment --comment wendy-scoped-ipv6-forwarding -j DROP'
 # The right values that the kernel or systemd sets, not our files.
@@ -43,6 +45,7 @@ class SecurityCheckTest(unittest.TestCase):
             **{'proc/sys/' + key: value for key, value in {**KERNEL, **shipped_sysctls()}.items()},
             'proc/modules': 'can_raw 1 0 - Live 0x0', 'proc/filesystems': 'nodev\ttmpfs\n\text4',
             'etc/systemd/coredump.conf': '[Coredump]\n#Storage=external',
+            'etc/machine-id': 'a' * 32, JOURNAL: '',
             DUMPS: (FILES / 'systemd-conf/files/no-core-dumps.conf').read_text(),
         }
         # Every command the script may run, with its exact arguments.
@@ -54,6 +57,7 @@ class SecurityCheckTest(unittest.TestCase):
             MOUNT % '/tmp': shipped('systemd-conf/files/tmp-mount-noexec.conf', r'^Options=(.*)$'),
             MOUNT % '/var/tmp': shipped('base-files/base-files_%.bbappend', r'"tmpfs  /var/volatile  tmpfs  (\S+)'),
             MOUNT % '/dev/shm': shipped('base-files/base-files_%.bbappend', r'"tmpfs  /dev/shm  tmpfs  (\S+)'),
+            LOGS: 'ext4',
         }
 
     def run_check(self, vanished=None):
@@ -109,6 +113,10 @@ class SecurityCheckTest(unittest.TestCase):
         for folder in ('/tmp', '/var/tmp', '/dev/shm'):
             for option in ('nodev', 'nosuid', 'noexec'):
                 self.assert_one_failure(self.answers, MOUNT % folder, ','.join({'nodev', 'nosuid', 'noexec'} - {option}))
+        for filesystem in ('tmpfs', 'ext4\ntmpfs', ''):  # '' is a plain folder, when /data is missing
+            self.assert_one_failure(self.answers, LOGS, filesystem)
+        self.assert_one_failure(self.files, JOURNAL, None)
+        self.assert_one_failure(self.files, JOURNAL.replace('var/', 'run/'), '')  # still in RAM
         blocked = self.answers['modprobe -c']
         for line in blocked.splitlines():
             if line[0] != '#':

@@ -5,7 +5,7 @@ inherit ${@bb.utils.contains('DISTRO_FEATURES', 'systemd', 'systemd', '', d)}
 
 # Add persistent journal configuration if enabled
 SRC_URI += " \
-    ${@'file://journald-persistent.conf file://var-log.mount' if d.getVar('WENDYOS_PERSIST_JOURNAL_LOGS') == '1' else ''} \
+    ${@'file://journald-persistent.conf file://var-log.mount file://journal-flush-after-clock.conf file://wendyos-journal-cleanup.sh file://wendyos-journal-cleanup.service file://wendyos-journal-cleanup.timer' if d.getVar('WENDYOS_PERSIST_JOURNAL_LOGS') == '1' else ''} \
     "
 
 # --- network-online.target provider hygiene (net-manager aware) ---
@@ -28,8 +28,8 @@ SRC_URI += " \
     ${@'file://networkd-wait-online-any.conf' if d.getVar('WENDYOS_NET_MANAGER') == 'systemd-networkd' else ''} \
     "
 
-# Enable var-log.mount unit when journal persistence is enabled
-SYSTEMD_SERVICE:${PN} += "${@'var-log.mount' if d.getVar('WENDYOS_PERSIST_JOURNAL_LOGS') == '1' else ''}"
+# Enable the log units when journal persistence is enabled
+SYSTEMD_SERVICE:${PN} += "${@'var-log.mount wendyos-journal-cleanup.timer' if d.getVar('WENDYOS_PERSIST_JOURNAL_LOGS') == '1' else ''}"
 SYSTEMD_AUTO_ENABLE:${PN} = "enable"
 
 do_install:append() {
@@ -54,6 +54,15 @@ do_install:append() {
         # Install var-log.mount unit to bind mount /data/log to /var/log
         # The x-systemd.mkdir option auto-creates /data/log if needed
         install -D -m0644 ${UNPACKDIR}/var-log.mount ${D}${systemd_system_unitdir}/var-log.mount
+        install -D -m0644 ${UNPACKDIR}/journal-flush-after-clock.conf \
+            ${D}${systemd_system_unitdir}/systemd-journal-flush.service.d/10-wendyos-clock.conf
+
+        install -D -m0755 ${UNPACKDIR}/wendyos-journal-cleanup.sh ${D}${libexecdir}/wendyos-journal-cleanup
+        install -m0644 ${UNPACKDIR}/wendyos-journal-cleanup.service ${D}${systemd_system_unitdir}/
+        install -m0644 ${UNPACKDIR}/wendyos-journal-cleanup.timer ${D}${systemd_system_unitdir}/
+        sed -i 's/@JOURNAL_MAX_MB@/${WENDYOS_JOURNAL_MAX_MB}/' \
+            ${D}${systemd_unitdir}/journald.conf.d/10-wendyos-persistent.conf \
+            ${D}${systemd_system_unitdir}/wendyos-journal-cleanup.service
     fi
 
     # network-online.target provider hygiene (see the shipped files)
@@ -83,6 +92,9 @@ do_install:append() {
 FILES:${PN} += " \
     ${systemd_unitdir}/networkd.conf.d/50-wendyos-agent-policy.conf \
     ${systemd_unitdir}/coredump.conf.d \
+    ${libexecdir}/wendyos-journal-cleanup \
+    ${systemd_system_unitdir}/wendyos-journal-cleanup.service \
+    ${systemd_system_unitdir}/systemd-journal-flush.service.d \
     ${systemd_system_unitdir}/tmp.mount.d \
     ${systemd_system_unitdir}/systemd-networkd-wait-online.service.d \
     ${systemd_system_unitdir}/NetworkManager-wait-online.service.d \

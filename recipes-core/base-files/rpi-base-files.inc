@@ -2,7 +2,6 @@
 # Included conditionally from base-files_%.bbappend — safe for non-RPi machines.
 
 inherit partuuid-rpi
-inherit journal-persist-rpi
 
 SRC_URI:append = " \
     file://rpi-fstab \
@@ -60,14 +59,3 @@ do_install:append() {
 
 # Trigger a rebuild whenever the inputs to fstab generation change
 do_install[vardeps] += " WENDYOS_ROOT_PARTUUID RPI_FSTAB_TEMPLATE RPI_WENDY_FSTAB_TEMPLATE WENDYOS_RPI_UBOOT WENDYOS_OTA"
-
-# systemd persistent log
-# If /var/log is a symlink into /var/volatile/log, journald cannot persist logs
-# and packaging any /var/log/* triggers a "directory symlink" QA error.
-do_install:append:journal_persist-on() {
-    if [ -L ${D}${localstatedir}/log ]; then
-        rm -f ${D}${localstatedir}/log
-        install -d -m 0755 ${D}${localstatedir}/log
-    fi
-}
-

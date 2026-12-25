@@ -100,6 +100,15 @@ for entry in "/tmp:RHEL-09-231125, 231130, 231135" "/var/tmp:RHEL-09-231175, 231
     check "${entry#*:}" "$folder" "${options% }" "nodev noexec nosuid"
 done
 
+echo "Logs"
+# Without /data, /var/log is a plain folder and journald stays in RAM.
+journal=log/journal/$(cat "$R/etc/machine-id")/system.journal
+case $(findmnt -M /var/log -no FSTYPE | tail -n 1) in
+'' | tmpfs) logs=no ;;
+*) logs=$([ -f "$R/var/$journal" ] && [ ! -e "$R/run/$journal" ] && echo yes || echo no) ;;
+esac
+check SRG-OS-000269-GPOS-00103 "logs are written to /data" "$logs" yes
+
 echo
 echo "$failed failed"
 [ "$failed" = 0 ]

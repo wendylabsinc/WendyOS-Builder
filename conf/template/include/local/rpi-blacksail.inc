@@ -1,8 +1,5 @@
 # RPi local config for the blacksail tree.
 
-# Volatile journal logs in tmpfs (no /data partition).
-WENDYOS_PERSIST_JOURNAL_LOGS = "0"
-
 # U-Boot: oe-core's stock U-Boot, no version pin. It is the only U-Boot
 # provider. The Pi 5 boot fixes are in meta-rpi-extensions' u-boot bbappend.
 #
