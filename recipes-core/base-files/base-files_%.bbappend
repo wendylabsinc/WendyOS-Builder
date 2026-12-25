@@ -62,3 +62,12 @@ require ${@'qcom-base-files.inc' if 'qcom-wendyos' in d.getVar('MACHINEOVERRIDES
 
 # Rockchip A/B fstab — isolated so other boards are unaffected
 require ${@'rockchip-base-files.inc' if 'rockchip-wendyos' in d.getVar('MACHINEOVERRIDES').split(':') else ''}
+
+# Programs must not run from /var/tmp (a link into /var/volatile) and /dev/shm.
+# systemd mounts /dev/shm itself and then applies this line. Keep this after the
+# board files above: they install the fstab.
+do_install:append() {
+    sed -i '/^[^#].*[[:space:]]\/var\/volatile[[:space:]]/d' ${D}${sysconfdir}/fstab
+    echo "tmpfs  /var/volatile  tmpfs  nodev,nosuid,noexec  0 0" >> ${D}${sysconfdir}/fstab
+    echo "tmpfs  /dev/shm  tmpfs  nodev,nosuid,noexec  0 0" >> ${D}${sysconfdir}/fstab
+}
