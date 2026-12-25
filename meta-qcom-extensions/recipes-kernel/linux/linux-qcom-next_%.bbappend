@@ -33,6 +33,7 @@ SRC_URI:append:qcom-wendyos = " file://0002-net-stmmac-qcom-ethqos-advertise-ser
 # UNO Q modem waits for rmtfs until its watchdog fires. Upstream since v7.4.
 SRC_URI:append:qcom-wendyos = " file://0009-net-qrtr-announce-local-services-again-once-our-HELLO-is-sent.patch"
 
+require recipes-kernel/linux/yama.inc
 require recipes-kernel/linux/mesh-local.inc
 require recipes-kernel/linux/mesh-internet.inc
 require recipes-kernel/linux/cve-2026-98432.inc
