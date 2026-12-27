@@ -16,20 +16,21 @@ IMAGE_FSTYPES += " ext4"
 # - If unset, it falls back to DISTRO_VERSION.
 IMAGE_VERSION_SUFFIX ?= "${DISTRO_VERSION}"
 
-# Development-time conveniences applied when WENDYOS_DEBUG = "1": postinst
-# logging. Formerly this bundle also carried empty-root-password,
-# allow-empty-password and allow-root-login (the individual features behind the
-# legacy `debug-tweaks` alias, which wrynose oe-core removed from
-# IMAGE_FEATURES[validitems]). Those root/empty-password features
+# Image features applied when WENDYOS_DEBUG = "1". The default holds none.
+# Formerly this bundle carried empty-root-password, allow-empty-password,
+# allow-root-login and post-install-logging (the individual features behind
+# the legacy `debug-tweaks` alias, which oe-core has removed from
+# IMAGE_FEATURES[validitems]). The root/empty-password features
 # were deliberately dropped: direct root login is now disabled on every image,
 # debug included. With empty-root-password gone, OE-core's
 # zap_empty_root_password rewrites the empty root entry to `root:*:` (a locked
 # account with no valid password) on all builds, and no allow-root-login means
-# sshd is never told PermitRootLogin yes. Override WENDYOS_DEBUG_FEATURES in
-# local.conf if a downstream build genuinely needs them back.
-WENDYOS_DEBUG_FEATURES ?= " \
-    post-install-logging \
-    "
+# sshd is never told PermitRootLogin yes. post-install-logging was dropped
+# because only the program run-postinsts reads its settings file, and
+# check_first_boot_scripts keeps that program out of the image. A downstream
+# build that genuinely needs the root and password features back sets
+# WENDYOS_DEBUG_FEATURES in local.conf.
+WENDYOS_DEBUG_FEATURES ?= ""
 IMAGE_FEATURES += "${@oe.utils.ifelse(d.getVar('WENDYOS_DEBUG') == '1', d.getVar('WENDYOS_DEBUG_FEATURES'), '')}"
 
 # Local interactive login is an attack surface on a product device, so every
@@ -516,6 +517,39 @@ python check_kernel_mem () {
 }
 
 ROOTFS_POSTPROCESS_COMMAND += "${@oe.utils.ifelse(d.getVar('WENDYOS_KERNEL_MEM_MAX'), 'check_kernel_mem', '')}"
+
+# A package can leave a script for the device to run at its first boot. A
+# WendyOS device does not run it on a boot with /data: the /etc overlay lets
+# no file under /etc be started. Such a package needs a file made at build
+# time, or a unit of its own that makes what is missing.
+#
+# oe-core saves such a script in a folder under /etc, and removes the program
+# run-postinsts from an image where none is left. The test for the program is
+# for ipk or deb packages with the image feature package-management: there no
+# folder is written.
+#
+# The check is a command of do_image_qa and not of ROOTFS_POSTPROCESS_COMMAND:
+# for some package forms the folder is written after those commands. And a
+# stop inside do_rootfs keeps the stamp of the last good root step, so a build
+# that goes back to the earlier settings would keep the root of the stopped
+# build.
+check_first_boot_scripts() {
+    saved=$(cd "${IMAGE_ROOTFS}${sysconfdir}" && ls -d *-postinsts *-postinsts/* 2>/dev/null | tr '\n' ' ')
+    if [ -n "$saved" ]; then
+        bbfatal "check_first_boot_scripts: a package left a script for the device's first boot, which a device cannot run: $saved" \
+                "Move its work to build time or to a unit of the package."
+    fi
+    if [ -e "${IMAGE_ROOTFS}${sbindir}/run-postinsts" ]; then
+        bbfatal "check_first_boot_scripts: run-postinsts is still in the image, so a package left its setup for the device's first boot, which a device cannot run." \
+                "Move its work to build time or to a unit of the package."
+    fi
+}
+
+IMAGE_QA_COMMANDS += "check_first_boot_scripts"
+
+# oe-core puts the functions of the root step's command lists into that task's
+# signature, and does not do this for IMAGE_QA_COMMANDS.
+do_image_qa[vardeps] += "check_first_boot_scripts"
 
 # Optional runtime package management (rpm/dnf in the rootfs).
 # Disabled by default — image is updated atomically via the A/B OTA.
