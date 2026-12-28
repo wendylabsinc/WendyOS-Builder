@@ -40,6 +40,14 @@ do_install() {
 
     install -d ${D}${nonarch_libdir}/confexts/wendyos-etc/etc/extension-release.d
     install -m 0644 ${UNPACKDIR}/extension-release.wendyos-etc ${D}${nonarch_libdir}/confexts/wendyos-etc/etc/extension-release.d/extension-release.wendyos-etc
+
+    # With Mutable=yes, writes to /etc land in /var/lib/extensions.mutable/etc,
+    # a path fixed in systemd. Here it is a link to the folder on /data, and
+    # systemd follows the link. Ship it in the image and do not make it at
+    # boot: on a read-only root ln fails, also when the link is already right,
+    # and then no overlay is laid.
+    install -d ${D}${localstatedir}/lib/extensions.mutable
+    ln -s /data/etc-overlay/etc ${D}${localstatedir}/lib/extensions.mutable/etc
 }
 
 FILES:${PN} += " \
