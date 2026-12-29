@@ -37,6 +37,11 @@ on:
       - 'conf/distro/include/tegra-image.inc'
       - 'conf/machine/jetson-*-wendyos.conf'
       - 'conf/machine/include/jetson-*.inc'
+      - 'scripts/tegra_container_files_test.py'
+      - 'meta-tegra-extensions/recipes-support/nvidia-container-config/**'
+      - 'meta-tegra-extensions/recipes-bsp/tegra-binaries/tegra-libraries-gbm-backend_%.bbappend'
+      - 'meta-tegra-extensions/recipes-bsp/tegra-binaries/tegra-container-passthrough_%.bbappend'
+      - 'meta-tegra-extensions/recipes-core/packagegroups/packagegroup-nvidia-container.bb'
       - 'meta-tegra-extensions/recipes-core/initrdscripts/tegra-minimal-init_%.bbappend'
       - 'meta-tegra-extensions/recipes-core/initrdscripts/tegra-minimal-init/**'
       - 'scripts/upstream-repos.env'
@@ -203,6 +208,11 @@ on:
       - 'conf/distro/include/tegra-image.inc'
       - 'conf/machine/jetson-*-wendyos.conf'
       - 'conf/machine/include/jetson-*.inc'
+      - 'scripts/tegra_container_files_test.py'
+      - 'meta-tegra-extensions/recipes-support/nvidia-container-config/**'
+      - 'meta-tegra-extensions/recipes-bsp/tegra-binaries/tegra-libraries-gbm-backend_%.bbappend'
+      - 'meta-tegra-extensions/recipes-bsp/tegra-binaries/tegra-container-passthrough_%.bbappend'
+      - 'meta-tegra-extensions/recipes-core/packagegroups/packagegroup-nvidia-container.bb'
       - 'meta-tegra-extensions/recipes-core/initrdscripts/tegra-minimal-init_%.bbappend'
       - 'meta-tegra-extensions/recipes-core/initrdscripts/tegra-minimal-init/**'
       - 'scripts/upstream-repos.env'
@@ -597,6 +607,10 @@ jobs:
       # A unit whose TnSpec name the capsule lacks rejects it, and its OTA rolls back.
       - name: Check Orin capsule TnSpec coverage
         run: python3 -m unittest scripts/tegra_capsule_tnspec_test.py -v
+
+      # nvidia-ctk drops a listed file the image lacks, and apps lose it without an error.
+      - name: Check the Jetson container file list
+        run: python3 -m unittest scripts/tegra_container_files_test.py -v
 
       - name: Test installed mesh bridge policy with systemd
         run: |
