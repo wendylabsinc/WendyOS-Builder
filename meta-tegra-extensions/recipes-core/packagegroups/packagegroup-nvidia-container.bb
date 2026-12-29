@@ -19,6 +19,8 @@ inherit packagegroup
 #   tensorrt-plugins.
 # - Tegra driver libraries: the tegra-libraries-* packages (CUDA driver,
 #   multimedia, video decoding, camera, NvSci, EGL and OpenGL ES).
+# - EGL on a screen: tegra-libraries-gbm-backend (NVIDIA's GBM backend) and
+#   egl-gbm (its EGL support for GBM).
 # - Container runtime: nvidia-container-toolkit (nvidia-ctk, which writes the
 #   GPU description that containers use), libnvidia-container,
 #   nvidia-container-config (installs l4t.csv) and nerdctl.
@@ -55,6 +57,8 @@ RDEPENDS:${PN} = " \
     tegra-libraries-camera \
     tegra-libraries-eglcore \
     tegra-libraries-glescore \
+    tegra-libraries-gbm-backend \
+    egl-gbm \
     cudnn \
     cusparselt \
     tensorrt \

@@ -219,3 +219,22 @@ sym, /usr/lib/libnvidia-ptxjitcompiler.so.1
 # "libnvmm_jpeg.so: cannot open shared object file". tegra-libraries-multimedia
 # installs it on the device, and meta-tegra's drivers.csv does not name it.
 lib, /usr/lib/libnvmm_jpeg.so
+
+# =============================================================================
+# EGL on a screen (GBM and Wayland)
+# =============================================================================
+# NVIDIA's EGL loads its GBM and Wayland support only when a file in this
+# folder names it. Without one, EGL falls back to Mesa's CPU drawing, silently.
+lib, /usr/share/egl/egl_external_platform.d/15_nvidia_gbm.json
+lib, /usr/share/egl/egl_external_platform.d/10_nvidia_wayland.json
+
+# The libraries those files name. The Wayland one is in the passthrough folder
+# (--alt-roots in wendyos-cdi-generate.service), not where drivers.csv names it.
+sym, /usr/lib/libnvidia-egl-gbm.so.1
+sym, /usr/lib/aarch64-linux-gnu/nvidia/libnvidia-egl-wayland.so.1
+
+# Debian and Ubuntu's libgbm loads backends from aarch64-linux-gnu/gbm, not
+# /usr/lib/gbm. The links there point at libnvidia-allocator.so.
+sym, /usr/lib/libnvidia-allocator.so
+sym, /usr/lib/aarch64-linux-gnu/gbm/nvidia-drm_gbm.so
+sym, /usr/lib/aarch64-linux-gnu/gbm/tegra_gbm.so
