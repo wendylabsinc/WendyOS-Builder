@@ -72,6 +72,14 @@ on:
       - 'recipes-kernel/linux/mesh-*/**'
       - 'conf/distro/include/game-controller.inc'
       - 'scripts/yama_kernel_contract_test.py'
+      - 'scripts/crash_restart_test.py'
+      - 'recipes-core/wendyos-update/**'
+      - 'meta-*-extensions/recipes-kernel/linux/**'
+      - 'meta-rockchip-extensions/recipes-bsp/wendyos-boot-scr/**'
+      - 'conf/template/**'
+      - 'meta-tegra-extensions*/**'
+      - 'recipes-kernel/linux/**'
+      - 'conf/distro/include/tegra-*'
       - 'recipes-kernel/linux/yama*'
       - 'recipes-kernel/linux/yama/**'
       - 'meta-rpi-extensions/recipes-kernel/linux/linux-raspberrypi/lsm.cfg'
@@ -245,6 +253,14 @@ on:
       - 'recipes-kernel/linux/mesh-*/**'
       - 'conf/distro/include/game-controller.inc'
       - 'scripts/yama_kernel_contract_test.py'
+      - 'scripts/crash_restart_test.py'
+      - 'recipes-core/wendyos-update/**'
+      - 'meta-*-extensions/recipes-kernel/linux/**'
+      - 'meta-rockchip-extensions/recipes-bsp/wendyos-boot-scr/**'
+      - 'conf/template/**'
+      - 'meta-tegra-extensions*/**'
+      - 'recipes-kernel/linux/**'
+      - 'conf/distro/include/tegra-*'
       - 'recipes-kernel/linux/yama*'
       - 'recipes-kernel/linux/yama/**'
       - 'meta-rpi-extensions/recipes-kernel/linux/linux-raspberrypi/lsm.cfg'
@@ -634,6 +650,9 @@ jobs:
 
       - name: Check that kernels start Yama
         run: python3 -m unittest scripts/yama_kernel_contract_test.py
+
+      - name: Check the restart after a kernel crash
+        run: python3 -m unittest scripts/crash_restart_test.py
 
       - name: Run SensorLink loopback image acceptance tests
         run: python3 -m unittest scripts/check_sensor_loopback_support_test.py

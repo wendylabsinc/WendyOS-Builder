@@ -39,6 +39,9 @@ require recipes-kernel/linux/mesh-internet.inc
 require recipes-kernel/linux/cve-2026-98432.inc
 require recipes-kernel/linux/bluetooth-serdev.inc
 
+# Crash logs must not go to UEFI variables (see efi-pstore-off.cfg).
+SRC_URI:append:qcom-wendyos = " file://efi-pstore-off.cfg"
+
 # Remote SensorLink camera and microphone endpoints need local loopback drivers.
 SRC_URI:append:qcom-wendyos = " file://sensor-loopback.cfg"
 
