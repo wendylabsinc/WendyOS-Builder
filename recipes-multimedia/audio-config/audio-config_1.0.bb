@@ -61,6 +61,11 @@ do_install() {
     install -d ${D}${systemd_unitdir}/user/wireplumber.service.d
     install -m 0644 ${UNPACKDIR}/wireplumber-dbus.conf \
         ${D}${systemd_unitdir}/user/wireplumber.service.d/dbus.conf
+
+    # logind starts the service manager of wendy at boot when this file exists.
+    # The image ships it because nothing can create it on a read-only root.
+    install -d ${D}${localstatedir}/lib/systemd/linger
+    install -m 0644 /dev/null ${D}${localstatedir}/lib/systemd/linger/wendy
 }
 
 FILES:${PN} += " \
@@ -72,6 +77,7 @@ FILES:${PN} += " \
     ${sysconfdir}/wireplumber/wireplumber.conf.d/70-wireplumber-no-ble-midi.conf \
     ${sysconfdir}/dbus-1/system.d/wireplumber-bluetooth.conf \
     ${systemd_unitdir}/user/wireplumber.service.d/dbus.conf \
+    ${localstatedir}/lib/systemd/linger/wendy \
 "
 
 # Runtime dependencies

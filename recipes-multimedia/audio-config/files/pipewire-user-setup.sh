@@ -23,9 +23,13 @@ fi
 
 echo "Setting up audio for user: $USER (UID: $USER_UID)"
 
-# Enable user lingering (keeps user services running, creates /run/user/UID)
-if ! loginctl enable-linger "$USER"; then
-    echo "ERROR: Failed to enable lingering for $USER"
+# The image ships /var/lib/systemd/linger/$USER, so logind starts the user's
+# service manager at boot. The line below starts it again in case that start
+# failed. Do not call `loginctl enable-linger` here: it writes that file and
+# fails on a read-only root.
+echo "Starting the service manager of $USER: user@$USER_UID.service"
+if ! systemctl start "user@$USER_UID.service"; then
+    echo "ERROR: Failed to start the service manager of $USER"
     exit 1
 fi
 
@@ -75,10 +79,9 @@ wait_for_socket() {
 }
 
 # Wait for the user manager's own D-Bus socket before running any
-# `systemctl --user` command against it. `loginctl enable-linger` starts
-# user@$USER_UID.service asynchronously: the runtime directory above appears
-# almost immediately, but the user manager's control socket ($RUNTIME_DIR/bus)
-# takes a bit longer to bind. Without this wait, the `setpriv` block below races
+# `systemctl --user` command against it. The runtime directory above appears
+# first, but the user manager's control socket ($RUNTIME_DIR/bus) can take
+# longer to bind. Without this wait, the `setpriv` block below races
 # it and fails with "Failed to connect to user scope bus via local
 # transport: No such file or directory".
 if ! wait_for_socket "$RUNTIME_DIR/bus"; then
