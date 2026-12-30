@@ -53,4 +53,27 @@ IMAGE_INSTALL:append = " \
     v4l-utils \
     "
 
+# nvidia-ctk drops a listed file the image lacks, with only a warning at boot,
+# and the app that needs it then fails or slows down silently.
+check_container_file_list() {
+    csv="${IMAGE_ROOTFS}${sysconfdir}/nvidia-container-runtime/host-files-for-container.d/l4t.csv"
+    [ -f "$csv" ] || bbfatal "check_container_file_list: the image has no l4t.csv"
+    missing=""
+    while IFS=', ' read -r kind path; do
+        case "$kind" in
+            lib|sym|dir) ;;
+            *) continue ;;
+        esac
+        found=""
+        # Not quoted: an entry may hold a wildcard. The second place is the
+        # passthrough folder (--alt-roots in wendyos-cdi-generate.service).
+        for candidate in ${IMAGE_ROOTFS}$path ${IMAGE_ROOTFS}${datadir}/nvidia-container-passthrough$path; do
+            [ ! -e "$candidate" ] || found=1
+        done
+        [ -n "$found" ] || missing="$missing $path"
+    done < "$csv"
+    [ -z "$missing" ] || bbfatal "check_container_file_list: the image has no file for these l4t.csv entries:$missing"
+}
+ROOTFS_POSTPROCESS_COMMAND:append = " check_container_file_list"
+
 WENDYOS_USB_GADGET ?= "1"
