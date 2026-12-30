@@ -551,6 +551,109 @@ IMAGE_QA_COMMANDS += "check_first_boot_scripts"
 # signature, and does not do this for IMAGE_QA_COMMANDS.
 do_image_qa[vardeps] += "check_first_boot_scripts"
 
+# Every mount the image turns on needs its mount point folder in the image. On
+# a writable root systemd makes a missing folder when it mounts. On a read-only
+# root it cannot, and the mount fails.
+#
+# The check covers the mount units that a recipe enabled, and the lines of
+# fstab. It leaves out the mount units that come with systemd and that no recipe
+# enabled: they carry their own conditions. For example, var-lib-machines.mount
+# has no folder in any image, and mounts only when /var/lib/machines.raw exists.
+check_mount_points() {
+    mp_etc="${IMAGE_ROOTFS}${sysconfdir}/systemd/system"
+    mp_fstab="${IMAGE_ROOTFS}${sysconfdir}/fstab"
+    mp_list=""
+    mp_bad=""
+
+    for mp_link in "$mp_etc"/*.wants/*.mount "$mp_etc"/*.requires/*.mount; do
+        # The links have absolute targets, so -e alone is false for them here.
+        if [ ! -e "$mp_link" ] && [ ! -L "$mp_link" ]; then
+            continue
+        fi
+        mp_name="${mp_link##*/}"
+        mp_unit="$mp_etc/$mp_name"
+        if [ ! -e "$mp_unit" ] && [ ! -L "$mp_unit" ]; then
+            mp_unit="${IMAGE_ROOTFS}${systemd_system_unitdir}/$mp_name"
+        fi
+        if [ -L "$mp_unit" ]; then
+            # A link to /dev/null masks the unit. Any other link could lead to a
+            # file of the build host.
+            if [ "$(readlink "$mp_unit")" != "/dev/null" ]; then
+                mp_bad="$mp_bad $mp_name: its unit file is a link, which this check does not follow;"
+            fi
+            continue
+        fi
+        if [ ! -f "$mp_unit" ]; then
+            mp_bad="$mp_bad $mp_name: is enabled but has no unit file;"
+            continue
+        fi
+        mp_where=$(awk '
+            { line = $0; sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line) }
+            line ~ /^[#;]/ { next }
+            line ~ /^Where[ \t]*=/ { sub(/^Where[ \t]*=[ \t]*/, "", line); where = line }
+            END { print where }
+        ' "$mp_unit")
+        if [ -z "$mp_where" ]; then
+            mp_bad="$mp_bad $mp_name: its unit file has no Where= line;"
+            continue
+        fi
+        mp_list="$mp_list$mp_name $mp_where
+"
+    done
+
+    mp_fstab_list=""
+    if [ -f "$mp_fstab" ]; then
+        mp_fstab_list=$(awk '
+            $1 ~ /^#/ || NF < 2 { next }
+            $3 == "swap" || $2 == "swap" || $2 == "none" { next }
+            { print "fstab", $2 }
+        ' "$mp_fstab")
+    fi
+
+    while read -r mp_from mp_point; do
+        if [ -z "$mp_from" ]; then
+            continue
+        fi
+        mp_why="cannot be checked"
+        case "$mp_point" in
+            *\\*|*/..|*/../*)
+                ;;
+            /dev|/dev/*|/proc|/proc/*|/sys|/sys/*|/run|/run/*)
+                # Not on the root partition.
+                mp_why=""
+                ;;
+            /*)
+                # Test the path and every folder above it. A link higher up
+                # decides: below an absolute link, -d looks at the build host.
+                mp_why=""
+                mp_path="$mp_point"
+                while [ -n "$mp_path" ]; do
+                    if [ -L "${IMAGE_ROOTFS}$mp_path" ]; then
+                        mp_why="goes through a link, which this check does not follow"
+                    elif [ ! -d "${IMAGE_ROOTFS}$mp_path" ]; then
+                        mp_why="has no folder in the image"
+                    fi
+                    mp_path="${mp_path%/*}"
+                done
+                ;;
+        esac
+        if [ -n "$mp_why" ]; then
+            mp_bad="$mp_bad $mp_point ($mp_from) $mp_why;"
+        fi
+    done <<EOF
+$mp_list
+$mp_fstab_list
+EOF
+
+    if [ -n "$mp_bad" ]; then
+        bbfatal "check_mount_points: the image turns on mounts that cannot work on a read-only root, or that cannot be checked:${mp_bad%;}." \
+                "Let the recipe that ships the mount, or the image step next to the fstab line, ship the folder too."
+    fi
+}
+
+IMAGE_QA_COMMANDS += "check_mount_points"
+do_image_qa[vardeps] += "check_mount_points"
+
 # Optional runtime package management (rpm/dnf in the rootfs).
 # Disabled by default — image is updated atomically via the A/B OTA.
 # Set WENDYOS_ENABLE_PACKAGE_MANAGEMENT = "1" in local.conf or distro to enable.

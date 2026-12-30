@@ -61,10 +61,9 @@ IMAGE_INSTALL:append = "${@' ' + d.getVar('WENDYOS_QCOM_OTA_INSTALL') if d.getVa
 # filesystem on the partition is a separate job, done on every board by
 # wendyos-data.service (the data-device recipe).
 
-# /config and /data need mount points in the rootfs to mount onto.
+# /config needs a mount point in the rootfs. The data-mount package ships /data.
 create_wendyos_qcom_dirs() {
     install -d -m 0755 ${IMAGE_ROOTFS}/config
-    install -d -m 0755 ${IMAGE_ROOTFS}/data
 }
 ROOTFS_POSTPROCESS_COMMAND:append = " create_wendyos_qcom_dirs"
 
