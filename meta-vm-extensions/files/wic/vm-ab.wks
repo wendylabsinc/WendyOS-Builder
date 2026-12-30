@@ -45,7 +45,7 @@ bootloader --ptable gpt --configfile="vm-grubAB-x64.cfg" --timeout=3
 # supposed to locate the boot loader on the partition typed ESP, and systemd's ESP
 # detection (find-esp.c, used by bootctl and anything built on it) rejects a
 # candidate whose type GUID is not this one.
-part /boot --source bootimg_efi --sourceparams="loader=grub-efi,install-kernel-into-boot-dir=false" --ondisk sda --fstype=vfat --label boot --active --align 1024 --size 128M --part-type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
+part /boot --source bootimg_efi --sourceparams="loader=grub-efi,install-kernel-into-boot-dir=false" --ondisk sda --fstype=vfat --label boot --part-name ${WENDYOS_BOOT_PARTNAME} --active --align 1024 --size 128M --part-type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
 part --ondisk sda --fstype=vfat --label config --align 1024 --size 256M
 part --source rootfs --ondisk sda --fstype=ext4 --label rootfsA --align 1024 --fixed-size ${WENDYOS_ROOTFS_SIZE_KB}K
 part --source rootfs --ondisk sda --fstype=ext4 --label rootfsB --align 1024 --fixed-size ${WENDYOS_ROOTFS_SIZE_KB}K

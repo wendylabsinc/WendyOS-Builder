@@ -34,7 +34,7 @@
 #     partlabel/number. The --uuid here only stamps the GPT entry; it is no
 #     longer load-bearing for mounting.
 bootloader --ptable gpt
-part /boot   --source bootimg-partition --ondisk mmcblk0 --fstype=vfat --label boot    --active --align 4096 --size 128M --uuid "${WENDYOS_BOOT_PARTUUID}"
+part /boot   --source bootimg-partition --ondisk mmcblk0 --fstype=vfat --label boot    --part-name ${WENDYOS_BOOT_PARTNAME} --active --align 4096 --size 128M --uuid "${WENDYOS_BOOT_PARTUUID}"
 part         --ondisk mmcblk0 --fstype=vfat --label config  --align 4096 --size ${WENDYOS_CONFIG_PART_SIZE_MB}M --uuid "${WENDYOS_CONFIG_PARTUUID}"
 part         --source rootfs  --ondisk mmcblk0 --fstype=ext4 --label rootfsA --align 4096 --fixed-size ${WENDYOS_ROOTFS_SIZE_KB}K --uuid "${WENDYOS_ROOT_PARTUUID}"
 part         --source rootfs  --ondisk mmcblk0 --fstype=ext4 --label rootfsB --align 4096 --fixed-size ${WENDYOS_ROOTFS_SIZE_KB}K

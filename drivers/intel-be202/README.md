@@ -1,7 +1,9 @@
 # Intel BE202 Wi-Fi and Bluetooth driver add-on
 
 This package supports Intel BE202 on Jetson and Raspberry Pi 5, and targets
-BE200/BE202 on Dragonwing IQ8/IQ9. Dragonwing hardware validation covers IQ8 with
+BE200/BE202 on Dragonwing IQ8/IQ9. On Jetson it also drives the Intel AX210
+(`8086:2725`), which has not been hardware-tested with this package yet.
+Dragonwing hardware validation covers IQ8 with
 BE202; BE200 and IQ9 remain untested. IQ packages supply native modules and
 selected firmware from the matching kernel devkit. Jetson/Pi packages use the Intel backport pinned
 in `driver.json` and replace the kernel's cfg80211/mac80211 stack; Bluetooth uses
@@ -10,7 +12,7 @@ their base `btusb`/`btintel` modules with firmware from the package.
 ## Installation
 
 WendyOS images for the boards this README covers bundle the add-on, so there is
-no install step: it loads when a BE202 is present.
+no install step: it loads when a BE202 is present, or on Jetson an AX210.
 `wendy device drivers remove intel-be202` turns the bundled copy off, and
 `wendy device drivers install intel-be202` turns it back on. A removal is kept
 across reboots and OS updates, but a reflash brings the bundled driver back.
@@ -32,7 +34,7 @@ target kernel through the existing Wendy driver workflow.
 
 Jetson build targets are AGX Thor developer kit (NVMe), AGX Orin developer kit
 (NVMe or eMMC), and Orin Nano developer kit (SD or NVMe). They use a PCIe BE202
-with its USB Bluetooth function connected.
+or AX210 with its USB Bluetooth function connected.
 The same package is built for Raspberry Pi 5 (SD or NVMe boot). The Waveshare
 PCIe TO M.2 E KEY HAT+ connects to the Pi 5 PCIe FPC connector; boot from SD
 while its single M.2 slot holds the BE202. NVMe boot needs a carrier that
@@ -59,7 +61,7 @@ restarted the firmware in about 1.2 s, which drops the data paths until they
 form again. The cause is open; the iwlwifi error table and devcoredump from
 such an assert are needed to report it to Intel. The shared BE200/BE202 Bluetooth firmware pair,
 `intel/ibt-0291-0291.sfi` and `.ddc`, comes from the image's pinned recipe.
-The package omits AX210/AX211 firmware and makes no support claim for those cards.
+The IQ packages omit AX210/AX211 firmware and make no support claim for those cards.
 The broad Intel firmware bundles stay out of the base OS.
 The manifest's `variants_by_device` selects these build inputs; both the build
 and pack steps require a device identity matching the devkit. The IQ kernel
@@ -85,10 +87,21 @@ testing.
 Both firmware notices are included: `LICENCE.iwlwifi_firmware` for Wi-Fi and
 `LICENCE.ibt_firmware` for Bluetooth, as identified by upstream `WHENCE`.
 
-The add-on activates only when PCI endpoint `8086:272b` is present. Because it
+For the AX210 the package adds `iwlwifi-ty-a0-gf-a0-89.ucode`, its PNVM and the
+`ibt-0041-0041` Bluetooth pair. API 89 is the only one the pinned backport
+accepts for this card, so a backport update must move this file with it. The
+AX210 runs on `iwlmvm` rather than `iwlmld`, so the backport is built with both;
+`iwlwifi` loads the one its card needs. The Thor No-Snoop workaround covers
+only `8086:272b`, so an AX210 on AGX Thor may still fail to probe.
+
+On Jetson the add-on activates only when PCI endpoint `8086:272b` (BE200/BE202)
+or `8086:2725` (AX210) is present. Because it
 replaces the kernel's complete cfg80211/mac80211 stack, activation unloads that
 stack in dependent-first order and enters through `iwlmld`; it also reloads
-`btusb` after the extension's BE202 firmware becomes visible. The global
+`btusb` after the extension's firmware becomes visible. While the add-on is
+active, a Wi-Fi driver from the base kernel, such as a USB Wi-Fi adapter's,
+cannot load against the replaced stack; if one is already loaded, activation
+is refused. The global
 supplicant is restarted after the cfg80211 replacement, and a NetworkManager
 profile active before the reload is restored by UUID. Install and upgrade it
 with wired management available because activation briefly removes the managed
@@ -112,7 +125,9 @@ management connected for installation and removal.
 
 The manifest's `activation_by_device` entry for `raspberry-pi-5` supplies the
 complete Pi activation configuration for both SD and NVMe builds. It replaces
-the default Jetson configuration rather than inheriting its `wlan0` restoration.
+the default Jetson configuration rather than inheriting its `wlan0` restoration
+or its AX210 match: the Pi package carries the AX210 files but activates only
+for a BE200/BE202.
 The packager reads the device ID from `devkit.json`; when using an older devkit,
 pass `--device raspberry-pi-5` to `pack-sysext.sh` (the driver workflow does this
 automatically). Missing device identity is an error when overrides are present.

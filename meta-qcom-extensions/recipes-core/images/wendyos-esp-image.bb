@@ -26,17 +26,19 @@ require recipes-kernel/images/esp-qcom-common.inc
 # fatal fires on every build. Same require line grub-efi.bbclass uses.
 require conf/image-uefi.conf
 
-# Matches the 512 MiB "efi" partition in
+# Matches the 512 MiB ESP in
 # meta-qcom-extensions/recipes-bsp/partition/files/partitions.conf.
 REQUIRED_MACHINE_FEATURES = "efi"
 COMPATIBLE_MACHINE = "qcom-wendyos"
 
-# FAT volume label "boot". Not cosmetic: qcom-wendy-fstab mounts the ESP as
-# LABEL=boot, and the wendyos-update grubenv connector REFUSES to write A/B state
-# unless /boot is a real mountpoint (assertEnvWritable, guarding against writing a
-# shadow grubenv the bootloader never reads). Without the label the ESP never
-# mounts and every OTA declines to arm a trial. Observed on hardware: blkid
-# reported TYPE="vfat" PARTLABEL="efi" but no LABEL, and /boot was unmounted.
+# FAT volume label "boot". Not cosmetic: images released before /boot moved to
+# the /dev/wendyos/boot link mount the ESP as LABEL=boot, and a board can be
+# updated back to one of them. The wendyos-update grubenv connector REFUSES to
+# write A/B state unless /boot is a real mountpoint (assertEnvWritable, guarding
+# against writing a shadow grubenv the bootloader never reads), so on such an
+# image an ESP without the label never mounts and every OTA declines to arm a
+# trial. Observed on hardware: blkid reported TYPE="vfat" PARTLABEL="efi" but no
+# LABEL, and /boot was unmounted.
 # `-n` is passed straight to mkfs.vfat (IMAGE_CMD:vfat = "oe_mkvfatfs
 # ${EXTRA_IMAGECMD}"); upstream's include already appends -S for the sector size.
 EXTRA_IMAGECMD:vfat += " -n boot"

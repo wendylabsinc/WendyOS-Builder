@@ -72,16 +72,25 @@ check $? "no hardcoded gptN partition number"
 
 # Every layout this config boots (this layer's and each board layer's) must end
 # in WendyOS's own partitions, data last so the flash can grow it over the disk.
+# The boot partition's name is the placeholder wendyos-partition-conf fills in
+# from WENDYOS_BOOT_PARTNAME, and the size of both slots is the placeholder it
+# fills in from WENDYOS_ROOTFS_SIZE_KB. A number typed onto a slot line would no
+# longer follow the setting, and nothing else would notice.
 ROOT="$(dirname "$0")/../../.."
 found=0
 for PCONF in "$ROOT"/meta-*-extensions/recipes-bsp/partition/files/partitions.conf; do
     [ -f "$PCONF" ] || continue
     found=1
-    tail5="$(grep -oE '^--partition .*--name=[a-zA-Z_]+' "$PCONF" \
+    tail5="$(grep -oE '^--partition .*--name=[@a-zA-Z_]+' "$PCONF" \
         | sed 's/.*--name=//' | tail -n 5 | tr '\n' ' ')"
     rc=0
-    test "$tail5" = "efi config rootfsA rootfsB data " || rc=1
-    check "$rc" "${PCONF#"$ROOT"/} ends in 'efi config rootfsA rootfsB data' (got: $tail5)"
+    test "$tail5" = "@WENDYOS_BOOT_PARTNAME@ config rootfsA rootfsB data " || rc=1
+    check "$rc" "${PCONF#"$ROOT"/} ends in '@WENDYOS_BOOT_PARTNAME@ config rootfsA rootfsB data' (got: $tail5)"
+
+    n_size="$(grep -cE '^--partition .*--name=rootfs[AB] +--size=@WENDYOS_ROOTFS_SIZE_KB@KB ' "$PCONF" || true)"
+    rc=0
+    test "$n_size" = "2" || rc=1
+    check "$rc" "${PCONF#"$ROOT"/} takes the size of both slots from WENDYOS_ROOTFS_SIZE_KB (got: $n_size of 2)"
 done
 [ "$found" = "1" ] || printf '  skip  no partitions.conf found\n'
 
@@ -104,8 +113,9 @@ check $? "console is ttyMSM0"
 # With no `devicetree` command the kernel inherits the DTB UEFI installed from the
 # dtb_a partition -- the vendor tree for Qualcomm Linux's 6.6 kernel. Against this
 # mainline 7.2 kernel it lacks the UFS regulator bindings, so ufshcd-qcom never
-# probes, no disk appears, and rootwait hangs silently. Cost us a flash cycle to
-# find on hardware, so assert it rather than trusting review.
+# probes, no disk appears, and the initramfs restarts the board after 60
+# seconds. Cost us a flash cycle to find on hardware, so assert it rather than
+# trusting review.
 printf '%s\n' "$BODY" | grep -qE '(^|[[:space:]])devicetree[[:space:]]'
 check $? "config loads a device tree with the 'devicetree' command"
 
@@ -118,7 +128,8 @@ test "$n_dtb" -ge "$n_linux" || rc=1
 check "$rc" "a 'devicetree' for every 'linux' (linux=$n_linux devicetree=$n_dtb)"
 
 # A failed devicetree load must not fall through to `linux`: the kernel would boot
-# the vendor DTB, ufshcd-qcom would never probe, and rootwait would hang forever.
+# the vendor DTB, ufshcd-qcom would never probe, and the initramfs would restart
+# the board after 60 seconds without a root partition.
 printf '%s\n' "$BODY" | awk '/if ! devicetree/,/^[[:space:]]*fi/' \
     | grep -q 'wendyos_fall_back_and_reboot'
 check $? "a failed 'devicetree' load calls the slot fallback"

@@ -41,10 +41,10 @@ bootloader --ptable gpt --configfile="grubAB.cfg" --timeout=3
 # detection (find-esp.c, used by bootctl and anything built on it) rejects a
 # candidate whose type GUID is not this one -- it reported "Couldn't find EFI system
 # partition" on a correctly mounted /boot until this was added. oe-core's own
-# efi-uki-bootdisk.wks.in sets the same value. Deliberately no --part-name: the GPT
-# name stays "boot", and the /dev/wendyos/boot link that fstab mounts matches
-# that name.
-part /boot --source bootimg_efi --sourceparams="loader=grub-efi,install-kernel-into-boot-dir=false" --ondisk sda --fstype=vfat --label boot --active --align 1024 --size 128M --part-type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
+# efi-uki-bootdisk.wks.in sets the same value. --part-name sets the GPT name from
+# WENDYOS_BOOT_PARTNAME, the name the /dev/wendyos/boot link that fstab mounts
+# matches. --label sets the FAT volume label.
+part /boot --source bootimg_efi --sourceparams="loader=grub-efi,install-kernel-into-boot-dir=false" --ondisk sda --fstype=vfat --label boot --part-name ${WENDYOS_BOOT_PARTNAME} --active --align 1024 --size 128M --part-type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
 part --ondisk sda --fstype=vfat --label config --align 1024 --size 256M
 part --source rootfs --ondisk sda --fstype=ext4 --label rootfsA --align 1024 --fixed-size ${WENDYOS_ROOTFS_SIZE_KB}K
 part --source rootfs --ondisk sda --fstype=ext4 --label rootfsB --align 1024 --fixed-size ${WENDYOS_ROOTFS_SIZE_KB}K

@@ -8,7 +8,7 @@ SRC_URI:append = " \
 # Dragonwing uses the wendyos-update A/B layout (two rootfs slots), so the stock
 # oe-core fstab is wrong twice over: it carries a "/" entry (the slot device
 # varies) and no /boot entry (the grubenv connector needs the ESP mounted). Install
-# the A/B fstab instead — no "/", everything by LABEL.
+# the A/B fstab instead — no "/", and /boot through the /dev/wendyos/boot link.
 #
 # Installed unconditionally for this board rather than gated on WENDYOS_OTA: the
 # entries are all `nofail`, so the file is also correct during bring-up when the

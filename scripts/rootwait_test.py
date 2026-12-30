@@ -103,7 +103,7 @@ USB_STICK = ("devices/pci0000:00/0000:00:1b.0/0000:02:00.0/0000:03:02.0/0000:39:
              "/usb6/6-1/6-1:1.0/host1/target1:0:0/1:0:0:0/block/sda")
 NVME0 = "devices/pci0000:00/0000:00:1d.0/0000:3b:00.0/nvme/nvme0/nvme0n1"
 NVME1 = "devices/pci0000:00/0000:00:1d.4/0000:3c:00.0/nvme/nvme1/nvme1n1"
-# genericx86-ab.wks: the GPT names are the labels.
+# The GPT names on the x86 PC's disk (genericx86-ab.wks).
 LAYOUT = ["boot", "config", "rootfsA", "rootfsB", "data"]
 
 
@@ -116,6 +116,39 @@ def windows():
     return {number: (name, str(uuid.uuid4())) for number, name in
             enumerate(["EFI system partition", "Microsoft reserved partition", "Basic data partition"],
                       start=1)}
+
+
+# The partition lists of the Qualcomm boards as wendyos-partition-conf builds them: the shipped
+# list, with the boot partition's name from the board's machine file.
+QCOM_LIST = ROOT / "meta-qcom-extensions/recipes-bsp/partition/files/partitions.conf"
+QCOM_MACHINE = ROOT / "conf/machine/include/dragonwing-common-wendyos.inc"
+UNO_Q_LIST = ROOT / "meta-arduino-extensions/recipes-bsp/partition/files/partitions.conf"
+UNO_Q_MACHINE = ROOT / "conf/machine/arduino-uno-q-wendyos.conf"
+
+# The firmware's own disks of an IQ-9075, as lsblk showed them on a board: the other UFS units.
+# Two of them hold the same names, and three hold no partition. The fourth has 54 partitions;
+# its first six are enough here.
+IQ_FIRMWARE = {"sdb": ["xbl_a", "xbl_b", "xbl_config_a", "xbl_config_b"],
+               "sdc": ["xbl_a", "xbl_b", "xbl_config_a", "xbl_config_b"],
+               "sdd": ["ALIGN_TO_128K_1", "cdt", "ddr_a", "ddr_b"],
+               "sde": ["aop_a", "shrm_a", "uefi_a", "uefisecapp_a", "xbl_ramdump_a", "dtb_a"],
+               "sdf": [], "sdg": [], "sdh": [], "zram0": []}
+# The eMMC boot areas of an Arduino UNO Q, as lsblk showed them on a board. The name persist
+# is also on the main disk.
+UNO_Q_BOOT_AREAS = {"mmcblk0boot0": ["bdaddr", "wlanaddr", "persist"],
+                    "mmcblk0boot1": ["CDT", "last_grow"], "zram0": []}
+
+
+def qcom_boot_name(machine):
+    return re.search(r'^WENDYOS_BOOT_PARTNAME = "(\w+)"$', machine.read_text(), re.M).group(1)
+
+
+def qcom_partitions(partition_list, machine):
+    """{number: (name, ID)} of a shipped Qualcomm partition list, in the order of the list."""
+    names = re.findall(r"^--partition .*?--name=([@\w]+)", partition_list.read_text(), re.M)
+    return {number: (name.replace("@WENDYOS_BOOT_PARTNAME@", qcom_boot_name(machine)),
+                     str(uuid.uuid4()))
+            for number, name in enumerate(names, start=1)}
 
 
 # Without busybox or a host block device these cases are skipped, except when CI is set: there
@@ -645,6 +678,62 @@ class RootFormTests(InitramfsCase):
         self.assertEqual(self.errors, "")
         self.assert_took("nvme0n1p4")
         self.assertIn(f"<6>rootwait: took {device} for root={device} after 0.00 s", self.kmsg)
+
+    def qcom_board(self, disk, partition_list, machine, others):
+        """The disks of a Qualcomm board: the shipped partition list on the disk WendyOS is on,
+        and the firmware's own disks. The /sys paths are made up: the module reads only what is
+        under /sys/block. Returns the ID of the boot partition."""
+        partitions = qcom_partitions(partition_list, machine)
+        self.disk(disk, f"devices/made-up/{disk}", partitions)
+        for name, labels in others.items():
+            self.disk(name, f"devices/made-up/{name}",
+                      {number: (label, str(uuid.uuid4()))
+                       for number, label in enumerate(labels, start=1)})
+        boot = qcom_boot_name(machine)
+        return next(partuuid for label, partuuid in partitions.values() if label == boot)
+
+    def assert_qcom_took(self, disk, partition, esp, root):
+        """The two states the module can meet on a board in the field. With GRUB's report, the
+        root is taken at once. Without it, as on a board updated over the air, which keeps the
+        GRUB it was flashed with, the lone candidate is taken after the wait."""
+        (self.root / "proc/uptime").write_text("12.34 3.00\n")
+        self.report(esp)
+        self.boot()
+        # /init makes a shell variable of every word of the command line. None may stop it.
+        self.assertEqual(self.errors, "")
+        self.assert_took(partition)
+        self.assertIn(f"<6>rootwait: boot disk {disk}: it holds the partition GRUB reported, {esp}",
+                      self.kmsg)
+        (self.efivars / f"LoaderDevicePartUUID-{GRUB_GUID}").unlink()
+        (self.root / "proc/uptime").write_text("12.34 3.00\n")
+        self.boot()
+        self.assertEqual(self.errors, "")
+        self.assert_took(partition, pauses=SETTLE)
+        self.assertIn("<6>rootwait: GRUB gave no report: the boot loader did not set "
+                      "LoaderDevicePartUUID", self.kmsg)
+        self.assertIn(f"took {self.dev}/{partition} for root={root} after 5.00 s",
+                      "\n".join(self.kmsg))
+
+    def test_dragonwing_ufs(self):
+        # /proc/cmdline of an IQ-9075 (slot B) and of an IQ-8275 (slot A) that run WendyOS:
+        # GRUB's own first word, then the line from grubAB-qcom.cfg. WendyOS is on UFS unit 0.
+        # Both run on the IQ-9075's other disks; the IQ-8275 has one partition more on the
+        # fourth unit.
+        esp = self.qcom_board("sda", QCOM_LIST, QCOM_MACHINE, IQ_FIRMWARE)
+        for slot, number in (("rootfsB", 4), ("rootfsA", 3)):
+            with self.subTest(slot=slot):
+                self.cmdline(f"BOOT_IMAGE=(hd6,gpt{number})/boot/Image root=PARTLABEL={slot} rw "
+                             "rootwait console=ttyMSM0,115200")
+                self.assert_qcom_took("sda", f"sda{number}", esp, f"PARTLABEL={slot}")
+
+    def test_uno_q_emmc(self):
+        # /proc/cmdline of an Arduino UNO Q that runs WendyOS. The eMMC holds the firmware's 66
+        # partitions before WendyOS's five, so slot A is partition 69.
+        esp = self.qcom_board("mmcblk0", UNO_Q_LIST, UNO_Q_MACHINE, UNO_Q_BOOT_AREAS)
+        self.cmdline("BOOT_IMAGE=(hd0,gpt69)/boot/Image root=PARTLABEL=rootfsA rw rootwait "
+                     "console=ttyMSM0,115200 clk_ignore_unused pd_ignore_unused "
+                     "deferred_probe_timeout=30")
+        self.assert_qcom_took("mmcblk0", "mmcblk0p69", esp, "PARTLABEL=rootfsA")
 
 
 class ReportTests(InitramfsCase):

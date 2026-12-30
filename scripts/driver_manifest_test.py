@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from scripts.driver_supports_device import supports
+from scripts.resolve_driver_manifest import resolve
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -124,6 +125,27 @@ class DriverManifestTests(unittest.TestCase):
                 self.assertNotIn("brcmfmac", jetson.stdout)
                 self.assertIn("restore-wifi-connection wlan0\n", jetson.stdout)
         self.assertNotIn("raspberry-pi-4", manifest["devices"])
+
+    def test_jetson_activation_covers_ax210(self):
+        manifest = json.loads((ROOT / "drivers/intel-be202/driver.json").read_text())
+        marker = 'python3 - "$DRIVER/driver.json" "$DEVICE" > "$ACTIVATION_CONF" <<\'PY\'\n'
+        for device in ("jetson-agx-thor", "jetson-agx-orin", "jetson-agx-orin-emmc", "jetson-orin-nano"):
+            with self.subTest(device=device):
+                result = self.validate("pack-sysext.sh", marker, manifest, device)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                lines = result.stdout.splitlines()
+                self.assertIn("pci 8086:2725", lines)
+                # A loaded iwlmvm holds iwlwifi; the next apply could not replace it.
+                self.assertLess(lines.index("replace iwlmvm"), lines.index("replace iwlwifi"))
+                paths = {entry["path"] for entry in resolve(manifest, device)["firmware"]}
+                self.assertLessEqual({"iwlwifi-ty-a0-gf-a0-89.ucode", "iwlwifi-ty-a0-gf-a0.pnvm",
+                                      "intel/ibt-0041-0041.sfi", "intel/ibt-0041-0041.ddc"}, paths)
+        pi = self.validate("pack-sysext.sh", marker, manifest, "raspberry-pi-5")
+        self.assertEqual(pi.returncode, 0, pi.stderr)
+        self.assertNotIn("8086:2725", pi.stdout)
+        # The AX210 runs on iwlmvm, so the backport has to build it.
+        defconfig = (ROOT / "drivers/intel-be202/patches/0001-add-be202-defconfig.patch").read_text()
+        self.assertIn("+CPTCFG_IWLMVM=m\n", defconfig)
 
     def test_device_overrides_unloading_modules_keep_pci_guard(self):
         for path in sorted((ROOT / "drivers").glob("*/driver.json")):

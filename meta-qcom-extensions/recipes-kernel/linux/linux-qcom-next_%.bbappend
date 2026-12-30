@@ -44,6 +44,9 @@ SRC_URI:append:qcom-wendyos = " file://sensor-loopback.cfg"
 # Serial adapters and other devices plugged into a host port need their drivers.
 SRC_URI:append:qcom-wendyos = " file://usb-peripherals.cfg"
 
+# Restart after a kernel panic (see panic.cfg)
+SRC_URI:append:qcom-wendyos = " file://panic.cfg"
+
 # Native Intel Wi-Fi 7 support for either card fitted to the EVK's M.2 Key-E
 # slot. Keep the existing ath11k stack: no out-of-tree wireless replacement is
 # needed on this kernel. Uno Q also uses qcom-wendyos, so scope this to the EVKs.

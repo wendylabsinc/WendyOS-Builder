@@ -1,7 +1,7 @@
 {
   "name": "intel-be202",
-  "version": "2026.10.26",
-  "summary": "Intel BE200/BE202 Wi-Fi and Bluetooth for Jetson, Raspberry Pi 5 and Dragonwing IQ8/IQ9",
+  "version": "2026.12.21",
+  "summary": "Intel BE200/BE202 Wi-Fi and Bluetooth for Jetson, Raspberry Pi 5 and Dragonwing IQ8/IQ9, and AX210 for Jetson",
   "license": "GPL-2.0-only AND LicenseRef-iwlwifi-firmware AND LicenseRef-ibt-firmware",
   "devices": [
     "jetson-agx-thor",
@@ -30,8 +30,8 @@
   ],
   "modules_load": ["iwlmld"],
   "activation": {
-    "pci_devices": ["8086:272b"],
-    "modules_replace": ["iwlmld", "iwlwifi", "mac80211", "cfg80211", "compat"],
+    "pci_devices": ["8086:272b", "8086:2725"],
+    "modules_replace": ["iwlmld", "iwlmvm", "iwlwifi", "mac80211", "cfg80211", "compat"],
     "modules_reload": ["btusb"],
     "services_restart": ["wpa_supplicant.service"],
     "wifi_devices_restore": ["wlan0"]
@@ -82,6 +82,26 @@
       "path": "intel/ibt-0291-0291.ddc",
       "sha256": "e0fb10fe29f60607d6507ced3f697492d9611f62c4765feaee59c4bd4101d3e7",
       "url": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/intel/ibt-0291-0291.ddc?id=e981caea6ed33c48d25b7dbf473327dbd01df163"
+    },
+    {
+      "path": "iwlwifi-ty-a0-gf-a0-89.ucode",
+      "sha256": "cd4f8fe2242c115cf8687878c2534fbb436fbaa7172f49a1f69952a23c686ac9",
+      "url": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/intel/iwlwifi/iwlwifi-ty-a0-gf-a0-89.ucode?id=e981caea6ed33c48d25b7dbf473327dbd01df163"
+    },
+    {
+      "path": "iwlwifi-ty-a0-gf-a0.pnvm",
+      "sha256": "cc4c0de4593292490459f1aa8c1606ea370a0307f5be9089ef99a0aa8e36be7a",
+      "url": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/intel/iwlwifi/iwlwifi-ty-a0-gf-a0.pnvm?id=e981caea6ed33c48d25b7dbf473327dbd01df163"
+    },
+    {
+      "path": "intel/ibt-0041-0041.sfi",
+      "sha256": "2d891022ded1d2d8b208cc5b7632f3098c761ae099024de971e4158dd5681a9c",
+      "url": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/intel/ibt-0041-0041.sfi?id=e981caea6ed33c48d25b7dbf473327dbd01df163"
+    },
+    {
+      "path": "intel/ibt-0041-0041.ddc",
+      "sha256": "fe272982577efdc289cfe3e8bedafca607c0b7d6c9df1aab1880e22ef930d077",
+      "url": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/intel/ibt-0041-0041.ddc?id=e981caea6ed33c48d25b7dbf473327dbd01df163"
     },
     {
       "path": "LICENCE.iwlwifi_firmware",
