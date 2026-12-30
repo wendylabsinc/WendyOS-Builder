@@ -44,6 +44,7 @@ get_device_uuid() {
 }
 
 # Fallback legacy ID (serial/MAC/machine-id) – used only if UUID is missing/invalid
+# or /data is not mounted. Prints its last eight characters, in lower case.
 get_legacy_id() {
     local device_id=""
     # Raspberry Pi serial
@@ -62,13 +63,15 @@ get_legacy_id() {
     if [ -z "${device_id}" ]; then
         device_id=$(tr -dc 'a-f0-9' < /dev/urandom | head -c 16)
     fi
-    echo "$device_id"
+    device_id="${device_id//-/}"
+    device_id="${device_id,,}"
+    echo "${device_id: -8}"
 }
 
 # Generate hostname from an explicit literal hostname (preferred), the
 # human-readable device name, or a UUID/legacy ID (fallback)
 generate_hostname() {
-    local explicit device_name uuid short_id legacy
+    local explicit device_name uuid short_id
 
     # An explicit hostname set via 'wendy device rename' wins and is used
     # verbatim, with no "wendyos-" prefix.
@@ -96,10 +99,7 @@ generate_hostname() {
         uuid="${uuid,,}"
         short_id="${uuid: -8}"
     else
-        legacy="$(get_legacy_id)"
-        legacy="${legacy//-/}"
-        legacy="${legacy,,}"
-        short_id="${legacy: -8}"
+        short_id="$(get_legacy_id)"
     fi
 
     echo "${PREFIX}-${short_id}"
@@ -121,6 +121,14 @@ set_hostname() {
 
     log "Setting hostname to ${new_hostname}"
 
+    # The running name comes first. The write below fails on a read-only root
+    # in a boot without the /etc overlay, and the device must still get its
+    # name.
+    if [ "${current_hostname}" != "${new_hostname}" ]; then
+        hostname "${new_hostname}"
+        log "Set the running hostname to ${new_hostname}"
+    fi
+
     # The image ships no /etc/hostname, so this script writes the static name
     # as well as the running name. NetworkManager sends the static name in its
     # DHCP requests. With the /etc overlay, the write lands in
@@ -130,18 +138,13 @@ set_hostname() {
         log "Wrote ${new_hostname} to /etc/hostname"
     fi
 
-    if [ "${current_hostname}" != "${new_hostname}" ]; then
-        hostname "${new_hostname}"
-        log "Set the running hostname to ${new_hostname}"
-    fi
-
     log "Hostname set successfully to ${new_hostname}"
 }
 
 main() {
     log "Starting WendyOS hostname generation"
 
-    local new
+    local new current_hostname
 
     # With the override file, the first line of /etc/hostname is used as
     # written, with only the spaces around it removed, and no name is
@@ -166,6 +169,27 @@ main() {
             log "Set the running hostname to ${new} from /etc/hostname"
         else
             log "hostname refused '${new}', leaving the hostname unchanged"
+        fi
+        exit 0
+    fi
+
+    # Without /data the running host name is a stand-in, also when the root
+    # partition holds an older copy of the real name. Only the host name: the
+    # mDNS records and the USB product name still come from the files of the
+    # root partition. An image with no mount for /data keeps its names on the
+    # root partition and has no such boot.
+    # Write no file here. Without /data there is no /etc overlay, so a write
+    # goes to the root partition. It fails on a read-only root. On a writable
+    # root it leaves the stand-in name in /etc/hostname, where systemd reads it
+    # early in the next boot.
+    if [ "$(systemctl show -p LoadState --value data.mount 2>/dev/null)" = "loaded" ] \
+        && ! mountpoint -q /data; then
+        new="${PREFIX}-nodata-$(get_legacy_id)"
+        current_hostname=$(hostname || echo "")
+        log "/data is not mounted, using the stand-in hostname ${new}, running hostname: ${current_hostname}"
+        if [ "${current_hostname}" != "${new}" ]; then
+            hostname "${new}"
+            log "Set the running hostname to ${new}"
         fi
         exit 0
     fi

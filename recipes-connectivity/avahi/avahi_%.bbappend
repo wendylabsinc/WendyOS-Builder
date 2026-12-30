@@ -118,8 +118,13 @@ FILES:${PN}-wendyos-hostname = " \
     "
 
 RDEPENDS:${PN}-wendyos-hostname = "bash iproute2 systemd avahi-daemon"
+
 # generate-hostname.sh sources the shared lib shipped by wendyos-identity.
 RDEPENDS:${PN}-wendyos-hostname += "wendyos-identity"
+
+# Without the mountpoint program, every boot would look like one without /data.
+RDEPENDS:${PN}-wendyos-hostname += "util-linux-mountpoint"
+
 # The avahi recipe sets SYSTEMD_PACKAGES to its own two packages.
 # systemd.bbclass enables units only for packages listed there.
 SYSTEMD_PACKAGES += "${PN}-wendyos-hostname"
@@ -136,6 +141,7 @@ FILES:${PN}-wendyos-services = " \
     ${nonarch_libdir}/tmpfiles.d/wendyos-avahi-services.conf \
     "
 RDEPENDS:${PN}-wendyos-services = "avahi-daemon"
+
 # Listed in SYSTEMD_PACKAGES for the same reason as the hostname package.
 SYSTEMD_PACKAGES += "${PN}-wendyos-services"
 SYSTEMD_SERVICE:${PN}-wendyos-services = "etc-avahi-services.mount"
