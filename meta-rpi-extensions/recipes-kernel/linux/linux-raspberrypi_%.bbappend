@@ -17,6 +17,9 @@ SRC_URI:append:raspberrypi4-64 = " file://cma-fallback.cfg"
 # Restart after a kernel panic (see panic.cfg)
 SRC_URI:append:rpi = " file://panic.cfg"
 
+# Start Yama (see lsm.cfg)
+SRC_URI:append:rpi = " file://lsm.cfg"
+
 # meta-raspberrypi adds initramfs-image-bundle.cfg when the initramfs is built
 # into the kernel. It sets squashfs, overlayfs, MTD, UBI and UBIFS to built-in.
 # Our initramfs mounts a plain ext4 partition and needs none of them. Leaving it
@@ -34,6 +37,7 @@ SRC_URI += "file://0003-bluetooth-preserve-legacy-advertising-on-central-connect
 # other board's kernel bbappend enables the same thing with this one line.
 require ${@'recipes-kernel/linux/driver-extensions.inc' if d.getVar('WENDYOS_DRIVER_EXTENSIONS') == '1' else ''}
 
+require recipes-kernel/linux/yama.inc
 require recipes-kernel/linux/mesh-local.inc
 require recipes-kernel/linux/mesh-internet.inc
 require recipes-kernel/linux/cve-2026-98432.inc

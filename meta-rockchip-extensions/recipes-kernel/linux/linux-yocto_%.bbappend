@@ -20,6 +20,7 @@ SRC_URI:append:orangepi-5-pro-wendyos = " \
     file://0007-arm64-dts-rockchip-Enable-the-onboard-microphone-on-.patch \
     "
 
+require recipes-kernel/linux/yama.inc
 require recipes-kernel/linux/mesh-local.inc
 require recipes-kernel/linux/mesh-internet.inc
 require recipes-kernel/linux/cve-2026-98432.inc

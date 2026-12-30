@@ -71,6 +71,10 @@ on:
       - 'recipes-kernel/linux/mesh-*'
       - 'recipes-kernel/linux/mesh-*/**'
       - 'conf/distro/include/game-controller.inc'
+      - 'scripts/yama_kernel_contract_test.py'
+      - 'recipes-kernel/linux/yama*'
+      - 'recipes-kernel/linux/yama/**'
+      - 'meta-rpi-extensions/recipes-kernel/linux/linux-raspberrypi/lsm.cfg'
       - 'recipes-kernel/linux/game-controller.inc'
       - 'recipes-kernel/linux/game-controller/**'
       - 'recipes-kernel/linux/bluetooth-le-pending*'
@@ -240,6 +244,10 @@ on:
       - 'recipes-kernel/linux/mesh-*'
       - 'recipes-kernel/linux/mesh-*/**'
       - 'conf/distro/include/game-controller.inc'
+      - 'scripts/yama_kernel_contract_test.py'
+      - 'recipes-kernel/linux/yama*'
+      - 'recipes-kernel/linux/yama/**'
+      - 'meta-rpi-extensions/recipes-kernel/linux/linux-raspberrypi/lsm.cfg'
       - 'recipes-kernel/linux/game-controller.inc'
       - 'recipes-kernel/linux/game-controller/**'
       - 'recipes-kernel/linux/bluetooth-le-pending*'
@@ -623,6 +631,9 @@ jobs:
 
       - name: Run mesh kernel image acceptance tests
         run: python3 -m unittest scripts/check_mesh_kernel_support_test.py scripts/mesh_local_contract_test.py
+
+      - name: Check that kernels start Yama
+        run: python3 -m unittest scripts/yama_kernel_contract_test.py
 
       - name: Run SensorLink loopback image acceptance tests
         run: python3 -m unittest scripts/check_sensor_loopback_support_test.py
