@@ -86,8 +86,12 @@ class DriverInputsTests(unittest.TestCase):
             select_patches({"patches": [{"file": "a", "kernel": "~6"}]}, "6.8")
 
     def test_sidecar_uses_device_activation(self):
+        version = self.resolved("raspberry-pi-5")["version"]
         self.assertEqual(sidecar_text(self.resolved("raspberry-pi-5"), "raspberry-pi-5"),
-                         "version 2026.10.26\npci 8086:272b\n")
+                         "version %s\npci 8086:272b\n" % version)
+        # Jetson's default activation also wakes the bundled copy for an AX210.
+        self.assertEqual(sidecar_text(self.resolved("jetson-orin-nano"), "jetson-orin-nano"),
+                         "version %s\npci 8086:272b\npci 8086:2725\n" % version)
 
     def test_sidecar_requires_pci(self):
         with self.assertRaises(ValueError):
