@@ -74,6 +74,10 @@ on:
       - 'scripts/yama_kernel_contract_test.py'
       - 'scripts/crash_restart_test.py'
       - 'scripts/unused_features_test.py'
+      - 'recipes-core/base-files/files/*fstab'
+      - 'classes/*.bbclass'
+      - 'conf/**'
+      - 'scripts/tmp_noexec_test.py'
       - 'recipes-core/systemd/**'
       - 'recipes-core/wendyos-update/**'
       - 'meta-*-extensions/recipes-kernel/linux/**'
@@ -257,6 +261,10 @@ on:
       - 'scripts/yama_kernel_contract_test.py'
       - 'scripts/crash_restart_test.py'
       - 'scripts/unused_features_test.py'
+      - 'recipes-core/base-files/files/*fstab'
+      - 'classes/*.bbclass'
+      - 'conf/**'
+      - 'scripts/tmp_noexec_test.py'
       - 'recipes-core/systemd/**'
       - 'recipes-core/wendyos-update/**'
       - 'meta-*-extensions/recipes-kernel/linux/**'
@@ -660,6 +668,9 @@ jobs:
 
       - name: Check that unused features are off
         run: python3 -m unittest scripts/unused_features_test.py
+
+      - name: Check that programs cannot run from /tmp
+        run: python3 -m unittest scripts/tmp_noexec_test.py
 
       - name: Run SensorLink loopback image acceptance tests
         run: python3 -m unittest scripts/check_sensor_loopback_support_test.py

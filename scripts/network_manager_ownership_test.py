@@ -32,6 +32,7 @@ class NetworkOwnershipTest(unittest.TestCase):
                         'usr/lib/systemd/networkd.conf.d/50-wendyos-agent-policy.conf': 'wendyos-agent-policy.conf',
                         'usr/lib/systemd/system.conf.d/10-wendyos-ctrl-alt-del.conf': 'ctrl-alt-del.conf',
                         'usr/lib/systemd/coredump.conf.d/10-wendyos-no-core-dumps.conf': 'no-core-dumps.conf',
+                        'usr/lib/systemd/system/tmp.mount.d/10-wendyos-noexec.conf': 'tmp-mount-noexec.conf',
                     }
                     if manager == 'networkmanager':
                         expected.update({

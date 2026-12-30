@@ -23,6 +23,7 @@ SRC_URI += " \
     file://wendyos-agent-policy.conf \
     file://ctrl-alt-del.conf \
     file://no-core-dumps.conf \
+    file://tmp-mount-noexec.conf \
     ${@'file://networkd-networkmanager-unmanaged.conf' if d.getVar('WENDYOS_NET_MANAGER') == 'networkmanager' else ''} \
     ${@'file://networkd-wait-online-any.conf' if d.getVar('WENDYOS_NET_MANAGER') == 'systemd-networkd' else ''} \
     "
@@ -41,6 +42,8 @@ do_install:append() {
         ${D}${systemd_unitdir}/system.conf.d/10-wendyos-ctrl-alt-del.conf
     install -D -m0644 ${UNPACKDIR}/no-core-dumps.conf \
         ${D}${systemd_unitdir}/coredump.conf.d/10-wendyos-no-core-dumps.conf
+    install -D -m0644 ${UNPACKDIR}/tmp-mount-noexec.conf \
+        ${D}${systemd_system_unitdir}/tmp.mount.d/10-wendyos-noexec.conf
 
     if [ "${WENDYOS_PERSIST_JOURNAL_LOGS}" = "1" ]; then
         # Install persistent journal configuration
@@ -80,6 +83,7 @@ do_install:append() {
 FILES:${PN} += " \
     ${systemd_unitdir}/networkd.conf.d/50-wendyos-agent-policy.conf \
     ${systemd_unitdir}/coredump.conf.d \
+    ${systemd_system_unitdir}/tmp.mount.d \
     ${systemd_system_unitdir}/systemd-networkd-wait-online.service.d \
     ${systemd_system_unitdir}/NetworkManager-wait-online.service.d \
     ${systemd_unitdir}/network/80-wired.network.d \
