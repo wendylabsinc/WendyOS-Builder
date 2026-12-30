@@ -57,6 +57,19 @@ class PackSysextTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("devkit not initialised", result.stderr)
 
+    def test_cdi_spec_is_packed(self):
+        result = self.pack(driver=ROOT / "drivers/wendyos-hello")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("usr/lib/wendyos-driver-payloads/wendyos-hello/cdi/wendy.sh/test.json",
+                      self.listing())
+
+    def test_invalid_cdi_fails_pack(self):
+        (self.tmp / "driver.json").write_text('{"name": "wendyos-hello", "cdi": {}}')
+        result = self.pack(driver=self.tmp)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("driver.json cdi:", result.stderr)
+        self.assertFalse(self.out.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

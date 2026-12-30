@@ -4,5 +4,11 @@
   "summary": "Driver add-on pipeline self-test module",
   "license": "GPL-2.0-only",
   "source": { "local": "." },
-  "modules_load": ["wendyos_hello"]
+  "modules_load": ["wendyos_hello"],
+  "cdi": {
+    "kind": "wendy.sh/test",
+    "devices": [
+      { "name": "hello", "containerEdits": { "deviceNodes": [ { "path": "/dev/wendyos_hello" } ] } }
+    ]
+  }
 }

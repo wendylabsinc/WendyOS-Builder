@@ -374,6 +374,18 @@ exit 0
         self.assertIn("rollback incomplete", result.stderr)
         self.assertIn("reboot required", result.stderr)
 
+    def test_failed_rollback_does_not_reexpose_cdi_spec(self):
+        self.cdi_spec(self.payload)
+        self.backport_dependency_graph(BUSY_ATTEMPTS=100)
+        self.activation.write_text(self.activation.read_text()+"reload btusb\n")
+        self.env["FAIL_LOAD"] = "btusb"
+        result, _ = self.run_apply()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("rollback incomplete", result.stderr)
+        # The module search path is preserved for the surviving graph; the devices are not.
+        self.assertTrue((self.root / "usr/lib/modules/test-kernel/updates/wendyos/card/newwifi.ko").is_symlink())
+        self.assertFalse(os.path.lexists(self.exposed_cdi()))
+
     def test_malformed_metadata_fails_before_module_changes(self):
         self.activation.write_text("replace invalid module\n")
         result, calls = self.run_apply()
@@ -1205,6 +1217,189 @@ fi
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("modprobe -- oldwifi", calls)
         self.assertEqual(len(self.restores(calls)), 1)
+
+    def cdi_spec(self, payload, text="new-spec"):
+        spec = payload / "cdi/wendy.sh/test.json"
+        spec.parent.mkdir(parents=True)
+        spec.write_text(text)
+        return spec
+
+    def exposed_cdi(self):
+        return self.root / "usr/lib/wendyos-cdi/wendy.sh/test.json"
+
+    def test_cdi_spec_exposed_when_active(self):
+        spec = self.cdi_spec(self.payload)
+        result, _ = self.run_apply()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.exposed_cdi().is_symlink())
+        self.assertEqual(self.exposed_cdi().resolve(), spec.resolve())
+
+    def test_same_cdi_kind_collision_skips_second_package(self):
+        spec = self.cdi_spec(self.payload)
+        (self.root / "data/extensions/enabled/test-kernel/card2.raw").touch()
+        card2 = self.root / "usr/lib/wendyos-driver-payloads/card2"
+        (card2 / "modules/test-kernel").mkdir(parents=True)
+        (card2 / "modules/test-kernel/otherwifi.ko").touch()
+        (card2 / "modules-load.conf").write_text("otherwifi\n")
+        (self.root / "usr/lib/wendyos-driver-activation.d/card2.conf").write_text("pci 8086:272b\n")
+        self.cdi_spec(card2)
+        result, _ = self.run_apply("")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("card2 conflicts with package card on cdi:wendy.sh/test", result.stderr)
+        self.assertEqual(self.exposed_cdi().resolve(), spec.resolve())
+        self.assertFalse((self.root / "usr/lib/modules/test-kernel/updates/wendyos/card2").exists())
+
+    def refresh_discards_exposure(self):
+        hook = self.root / "refresh"
+        hook.write_text(f"#!/bin/sh\nrm -rf '{self.exposed_cdi()}' "
+                        f"'{self.root}/usr/lib/modules/test-kernel/updates/wendyos' "
+                        f"'{self.root}/usr/lib/wendyos-driver-state'\n")
+        hook.chmod(0o755)
+        self.env["REFRESH_HOOK"] = str(hook)
+
+    def add_other_driver(self, name):
+        (self.root / f"data/extensions/enabled/test-kernel/{name}.raw").touch()
+        other = self.payload.parent / name
+        (other / "modules/test-kernel").mkdir(parents=True)
+        (other / "modules/test-kernel/other.ko").touch()
+        (other / "modules-load.conf").write_text("other\n")
+        return other
+
+    def test_new_package_cannot_take_cdi_kind_from_active_package(self):
+        self.cdi_spec(self.payload, "active")
+        self.refresh_discards_exposure()
+        result, _ = self.run_apply()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.cdi_spec(self.add_other_driver("alpha"))
+        result, _ = self.run_apply("alpha")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("alpha conflicts with package card on cdi:wendy.sh/test", result.stderr)
+        self.assertEqual(self.exposed_cdi().read_text(), "active")
+
+    def test_unrelated_install_preserves_only_previously_active_cdi(self):
+        spec = self.cdi_spec(self.payload, "active")
+        self.activation.write_text("pci 8086:1234\npci 8086:272B\n")
+        self.refresh_discards_exposure()
+        result, _ = self.run_apply()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # A refresh can change the payload even though this run skips activation.
+        with (self.root / "refresh").open("a") as hook:
+            hook.write(f"echo untested > '{spec}'\n")
+        self.log.write_text("")
+        self.add_other_driver("other")
+        result, calls = self.run_apply("other")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("modprobe -- newwifi", calls)
+        self.assertEqual(self.exposed_cdi().read_text(), "active")
+
+    def test_lost_pci_match_drops_cdi_but_keeps_module_recovery(self):
+        self.cdi_spec(self.payload)
+        self.refresh_discards_exposure()
+        result, _ = self.run_apply()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (self.root / "sys/bus/pci/devices/card/device").write_text("0x1234\n")
+        for _ in range(2):
+            result, _ = self.run_apply("")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("no matching PCI device", result.stderr)
+            self.assertFalse(os.path.lexists(self.exposed_cdi()))
+            files = (self.root / "usr/lib/wendyos-driver-state/card/files").read_text()
+            self.assertNotIn(str(self.exposed_cdi()), files)
+            self.assertIn("newwifi.ko", files)
+
+    def check_cdi_replacement(self, name):
+        self.cdi_spec(self.payload, "old")
+        self.refresh_discards_exposure()
+        result, _ = self.run_apply()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (self.root / "sys/bus/pci/devices/card/device").write_text("0x1234\n")
+        (self.activation.parent / f"{name}.conf").write_text("pci 8086:1234\n")
+        self.cdi_spec(self.add_other_driver(name), "replacement")
+        result, _ = self.run_apply(name)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.exposed_cdi().read_text(), "replacement")
+
+    def test_cdi_replacement_sorts_before_absent_provider(self):
+        self.check_cdi_replacement("alpha")
+
+    def test_cdi_replacement_sorts_after_absent_provider(self):
+        self.check_cdi_replacement("second")
+
+    def test_unrelated_install_does_not_advertise_failed_cdi_provider(self):
+        self.cdi_spec(self.payload)
+        self.refresh_discards_exposure()
+        self.env["FAIL_LOAD"] = "newwifi"
+        result, _ = self.run_apply("")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("activation rolled back", result.stderr)
+        self.assertFalse(os.path.lexists(self.exposed_cdi()))
+        self.add_other_driver("other")
+        self.log.write_text("")
+        result, calls = self.run_apply("other")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("modprobe -- other", calls)
+        self.assertNotIn("modprobe -- newwifi", calls)
+        self.assertFalse(os.path.lexists(self.exposed_cdi()))
+        self.assertFalse((self.root / "usr/lib/wendyos-driver-state/card/files").exists())
+
+    def test_cdi_not_visible_during_failed_module_load(self):
+        self.cdi_spec(self.payload)
+        hook = self.root / "observe"
+        marker = self.root / "visible"
+        hook.write_text(f"""#!/bin/sh
+if [ "$1" = -- ] && [ "$2" = newwifi ] && [ -f '{self.exposed_cdi()}' ]; then
+    touch '{marker}'
+fi
+""")
+        hook.chmod(0o755)
+        self.env.update(MODPROBE_HOOK=str(hook), FAIL_LOAD="newwifi")
+        result, calls = self.run_apply()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("modprobe -- newwifi", calls)
+        self.assertFalse(marker.exists())
+        self.assertFalse(os.path.lexists(self.exposed_cdi()))
+
+    def test_cdi_publication_failure_rolls_back_activation(self):
+        self.cdi_spec(self.payload)
+        self.exposed_cdi().parent.parent.mkdir()
+        self.exposed_cdi().parent.touch()
+        result, calls = self.run_apply()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("modprobe -- newwifi", calls)
+        self.assertIn("activation rolled back", result.stderr)
+        self.assertFalse((self.root / "usr/lib/wendyos-driver-state/card/files").exists())
+        self.assertFalse((self.root / "usr/lib/modules/test-kernel/updates/wendyos/card/newwifi.ko").exists())
+
+    def test_prior_cdi_exposure_survives_failed_refresh(self):
+        self.with_wifi()
+        old_module, firmware = self.previous_payload()
+        old_spec = self.cdi_spec(self.payload, "old-spec")
+        self.exposed_cdi().parent.mkdir(parents=True)
+        self.exposed_cdi().symlink_to(old_spec)
+        state = self.root / "usr/lib/wendyos-driver-state/card"
+        state.mkdir(parents=True)
+        (state / "files").write_text(f"{old_module}\n{firmware}\n{self.exposed_cdi()}\n")
+        with (self.root / "refresh").open("a") as hook:
+            hook.write(f"rm -f '{self.exposed_cdi()}'\n")
+        self.env["FAIL_CAPTURE"] = "1"
+        result, _ = self.run_apply()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("reboot required", result.stderr)
+        self.assertFalse(self.exposed_cdi().is_symlink())
+        self.assertEqual(self.exposed_cdi().read_text(), "old-spec")
+
+    def test_late_run_exposes_cdi_spec(self):
+        self.with_builtin()
+        self.cdi_spec(self.payload)
+        device = self.root / "sys/bus/pci/devices/card/device"
+        device.write_text("0x1234\n")
+        result, _ = self.run_apply("")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(os.path.lexists(self.exposed_cdi()))
+        device.write_text("0x272b\n")
+        result, _ = self.run_late()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.exposed_cdi().is_symlink())
 
     def with_builtin(self, conf="version 1.0\npci 8086:272b\n", raw=True):
         (self.root / "data/extensions/enabled/test-kernel/card.raw").unlink()

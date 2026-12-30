@@ -159,7 +159,7 @@ python __anonymous() {
 
     checksums = [manifest_path] + [os.path.join(scripts, f) for f in (
         'driver_inputs.py', 'resolve_driver_manifest.py', 'stage_native_driver.py',
-        'pack-sysext.sh')]
+        'pack-sysext.sh', 'driver_cdi.py')]
     # pack-sysext packs these when present; ":False" reparses if one appears later.
     checksums += [os.path.join(src, f) for f in ('udev', 'firmware')]
     key = d.getVar('WENDYOS_MODULE_SIGN_KEY')
