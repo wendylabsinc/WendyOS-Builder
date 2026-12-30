@@ -70,6 +70,7 @@ class DriverCdiTests(unittest.TestCase):
             "fileMode": spec({"fileMode": 438}),
             "type p": spec({"type": "p"}),
             "permissions not a string": spec({"permissions": 6}),
+            "permissions null": spec({"permissions": None}),
             "permissions empty": spec({"permissions": ""}),
             "permissions x": spec({"permissions": "x"}),
             "permissions rwx": spec({"permissions": "rwx"}),

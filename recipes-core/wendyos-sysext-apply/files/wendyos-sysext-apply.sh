@@ -223,6 +223,20 @@ interrupted() {
 trap 'interrupted 129' 1
 trap 'interrupted 130' 2
 trap 'interrupted 143' 15
+
+# Check the saved provider's PCI alternatives, since the incoming package can
+# target different hardware. A provider with no PCI condition stays eligible.
+prior_hardware_present() (
+    [ -f "$1" ] || return 0
+    gated=0
+    while read -r directive value _rest || [ -n "${directive:-}" ]; do
+        [ "$directive" = pci ] || continue
+        gated=1
+        pci_device_present "$(printf '%s' "$value" | tr 'A-F' 'a-f')" && return 0
+    done < "$1"
+    [ "$gated" = 0 ]
+)
+
 # The previous /usr upper layer and image disappear during refresh. Preserve
 # owned files as bytes, not symlinks back into that layer. State is itself in the
 # ephemeral /usr layer: no stale ownership survives removal or reboot.
@@ -237,8 +251,14 @@ snapshot_previous() (
         previous_state="$STATEDIR/$previous_name"
         mkdir -p "$previous/files" || return 1
         if [ -f "$previous_state/files" ]; then
-            cp "$previous_state/files" "$previous/paths" || return 1
             cp -a "$previous_state" "$previous/state" || return 1
+            # Keep module recovery files, but release a missing card's CDI
+            # kinds before any package (even one sorting earlier) can claim them.
+            if grep -Fq "$CDIDIR/" "$previous_state/files" &&
+               ! prior_hardware_present "$previous_state/activation.conf"; then
+                awk -v dir="$CDIDIR/" 'index($0, dir) != 1' "$previous_state/files" > "$previous/state/files" || return 1
+            fi
+            cp "$previous/state/files" "$previous/paths" || return 1
         else
             # Migration from the earlier private-payload runtime, which exposed
             # symlinks but did not yet write an ownership journal.
@@ -449,7 +469,13 @@ expose_payload() {
         [ -f "$source" ] || continue
         expose_one "$source" "/usr/lib/udev/rules.d/$(basename "$source")" "$exposed" || return 1
     done
-    [ "${3:-}" = without-cdi ] && return 0
+}
+
+# The agent treats a readable spec as an active provider. Journal these
+# links for rollback, but only after module and service activation succeeds.
+publish_cdi() {
+    payload=$2
+    exposed="$PLAN/$1.exposed"
     for source in "$payload/cdi"/*/*.json; do
         [ -f "$source" ] || continue
         expose_one "$source" "$CDIDIR/${source#"$payload/cdi/"}" "$exposed" || return 1
@@ -980,8 +1006,7 @@ rollback_package() {
         # A surviving backport graph cannot coexist with the base Wi-Fi ABI.
         # Restore the candidate's search paths for the surviving graph, without
         # claiming activation success or loading the old ABI underneath it.
-        # No CDI spec: a failed add-on must not advertise its devices.
-        if ! expose_payload "$name" "$payload" without-cdi || ! depmod -a "$KVER"; then
+        if ! expose_payload "$name" "$payload" || ! depmod -a "$KVER"; then
             echo "wendyos-sysext-apply: could not preserve failed candidate exposure for $name" >&2
         fi
         echo "wendyos-sysext-apply: activation rollback incomplete for $name; reboot required" >&2
@@ -1140,6 +1165,16 @@ for link in "$RUNDIR"/*.raw; do
         continue
     fi
 
+    activate_now=0
+    if [ -z "$SUBJECT" ] || [ "$SUBJECT" = "$name" ]; then activate_now=1; fi
+    # A targeted apply skips activation for other packages with activation
+    # metadata. Only their previous successful exposure can attest to CDI
+    # availability. An enabled image may have failed to load at boot.
+    if [ "$activate_now" = 0 ] && [ -f "$activation" ] && [ -d "$payload/cdi" ]; then
+        restore_skipped_previous "$name" || rc=1
+        continue
+    fi
+
     make_claims "$name" "$payload"
     if payload_collision "$name"; then
         restore_skipped_previous "$name" || rc=1
@@ -1147,8 +1182,6 @@ for link in "$RUNDIR"/*.raw; do
         continue
     fi
 
-    activate_now=0
-    if [ -z "$SUBJECT" ] || [ "$SUBJECT" = "$name" ]; then activate_now=1; fi
     removed="$PLAN/$name.removed"
     inserted="$PLAN/$name.inserted"
     restore_state="$PLAN/$name.restore"
@@ -1214,6 +1247,10 @@ for link in "$RUNDIR"/*.raw; do
         if [ "$package_failed" = 0 ]; then
             restore_wifi_state "$restore_state" || package_failed=1
         fi
+    fi
+    if [ "$package_failed" = 0 ] && ! publish_cdi "$name" "$payload"; then
+        echo "wendyos-sysext-apply: could not publish CDI for $name" >&2
+        package_failed=1
     fi
     if [ "$package_failed" != 0 ]; then
         rollback_package || true
