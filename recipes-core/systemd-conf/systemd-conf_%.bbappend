@@ -66,6 +66,14 @@ do_install:append() {
         install -D -m0644 ${UNPACKDIR}/networkd-wait-online-any.conf \
             ${D}${systemd_system_unitdir}/systemd-networkd-wait-online.service.d/10-wendyos-any.conf
     fi
+
+    # Mask the unit that gives networkd a folder for its DHCP server's lease
+    # file. No link here runs a networkd DHCP server that keeps its leases on
+    # disk, and the unit fails on a read-only root. While it is masked, a
+    # networkd DHCP server with the default PersistLeases=yes does not start and
+    # logs no error: set PersistLeases=runtime or remove the mask.
+    install -d ${D}${sysconfdir}/systemd/system
+    ln -sf /dev/null ${D}${sysconfdir}/systemd/system/systemd-networkd-persistent-storage.service
 }
 
 # Package the net-online policy files (paths absent for the other manager are
@@ -76,4 +84,5 @@ FILES:${PN} += " \
     ${systemd_system_unitdir}/NetworkManager-wait-online.service.d \
     ${systemd_unitdir}/network/80-wired.network.d \
     ${systemd_unitdir}/network/80-wifi-adhoc.network.d \
+    ${sysconfdir}/systemd/system/systemd-networkd-persistent-storage.service \
     "

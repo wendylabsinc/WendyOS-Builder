@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Execute the recipe installer for network-manager and journal combinations."""
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -20,6 +21,7 @@ class NetworkOwnershipTest(unittest.TestCase):
                 with self.subTest(manager=manager, journal=journal), tempfile.TemporaryDirectory() as tmp:
                     values = {
                         'D': tmp, 'UNPACKDIR': str(FILES),
+                        'sysconfdir': '/etc',
                         'systemd_unitdir': '/usr/lib/systemd',
                         'systemd_system_unitdir': '/usr/lib/systemd/system',
                         'WENDYOS_NET_MANAGER': manager,
@@ -28,6 +30,9 @@ class NetworkOwnershipTest(unittest.TestCase):
                     script = re.sub(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}', lambda m: values[m[1]], body)
                     subprocess.run(['sh', '-eu'], input=script, text=True, check=True)
                     installed = {str(p.relative_to(tmp)): p for p in Path(tmp).rglob('*') if p.is_file()}
+                    # The mask is a link to /dev/null, which is_file() leaves out.
+                    mask = Path(tmp) / 'etc/systemd/system/systemd-networkd-persistent-storage.service'
+                    self.assertEqual(os.readlink(mask), '/dev/null')
                     expected = {
                         'usr/lib/systemd/networkd.conf.d/50-wendyos-agent-policy.conf': 'wendyos-agent-policy.conf',
                     }
