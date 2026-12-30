@@ -29,6 +29,7 @@ KMACHINE:vm-arm64-wendyos = "genericarm64"
 FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 
 SRC_URI:append:vm-wendyos = " file://panic.cfg"
+SRC_URI:append:vm-arm64-wendyos = " file://cramfs-off.cfg"
 
 require ${@'recipes-kernel/linux/game-controller.inc' if d.getVar('WENDYOS_GAME_CONTROLLER') == '1' else ''}
 

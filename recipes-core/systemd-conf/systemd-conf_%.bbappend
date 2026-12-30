@@ -21,6 +21,8 @@ WENDYOS_NET_MANAGER ?= "${@d.getVar('VIRTUAL-RUNTIME_net_manager') or ''}"
 SRC_URI += " \
     ${@'file://networkd-wait-online-skip.conf file://networkmanager-wait-online-any.conf' if d.getVar('WENDYOS_NET_MANAGER') == 'networkmanager' else ''} \
     file://wendyos-agent-policy.conf \
+    file://ctrl-alt-del.conf \
+    file://no-core-dumps.conf \
     ${@'file://networkd-networkmanager-unmanaged.conf' if d.getVar('WENDYOS_NET_MANAGER') == 'networkmanager' else ''} \
     ${@'file://networkd-wait-online-any.conf' if d.getVar('WENDYOS_NET_MANAGER') == 'systemd-networkd' else ''} \
     "
@@ -34,6 +36,11 @@ do_install:append() {
     # Keep externally created policy rules; their creators own their cleanup.
     install -D -m0644 ${UNPACKDIR}/wendyos-agent-policy.conf \
         ${D}${systemd_unitdir}/networkd.conf.d/50-wendyos-agent-policy.conf
+
+    install -D -m0644 ${UNPACKDIR}/ctrl-alt-del.conf \
+        ${D}${systemd_unitdir}/system.conf.d/10-wendyos-ctrl-alt-del.conf
+    install -D -m0644 ${UNPACKDIR}/no-core-dumps.conf \
+        ${D}${systemd_unitdir}/coredump.conf.d/10-wendyos-no-core-dumps.conf
 
     if [ "${WENDYOS_PERSIST_JOURNAL_LOGS}" = "1" ]; then
         # Install persistent journal configuration
@@ -72,6 +79,7 @@ do_install:append() {
 # harmless to list).
 FILES:${PN} += " \
     ${systemd_unitdir}/networkd.conf.d/50-wendyos-agent-policy.conf \
+    ${systemd_unitdir}/coredump.conf.d \
     ${systemd_system_unitdir}/systemd-networkd-wait-online.service.d \
     ${systemd_system_unitdir}/NetworkManager-wait-online.service.d \
     ${systemd_unitdir}/network/80-wired.network.d \

@@ -27,3 +27,10 @@ require ${@'rpi-systemd.inc' if 'rpi' in d.getVar('MACHINEOVERRIDES').split(':')
 # own gate is off. At the default both are on, giving the same set as before.
 PACKAGECONFIG:append = "${@' tpm2' if d.getVar('WENDYOS_ENABLE_TPM') == '1' else ''}"
 PACKAGECONFIG:append = "${@' cryptsetup' if d.getVar('WENDYOS_DATA_ENCRYPTED') == '1' else ''}"
+
+# Ctrl-Alt-Del must not restart the device. The preset is needed too: without it
+# the image build links the alias in /etc, over this mask. `reboot` still works.
+do_install:append() {
+    ln -sf /dev/null ${D}${systemd_system_unitdir}/ctrl-alt-del.target
+    echo 'disable reboot.target' > ${D}${systemd_unitdir}/system-preset/10-wendyos-no-ctrl-alt-del.preset
+}

@@ -30,6 +30,8 @@ class NetworkOwnershipTest(unittest.TestCase):
                     installed = {str(p.relative_to(tmp)): p for p in Path(tmp).rglob('*') if p.is_file()}
                     expected = {
                         'usr/lib/systemd/networkd.conf.d/50-wendyos-agent-policy.conf': 'wendyos-agent-policy.conf',
+                        'usr/lib/systemd/system.conf.d/10-wendyos-ctrl-alt-del.conf': 'ctrl-alt-del.conf',
+                        'usr/lib/systemd/coredump.conf.d/10-wendyos-no-core-dumps.conf': 'no-core-dumps.conf',
                     }
                     if manager == 'networkmanager':
                         expected.update({

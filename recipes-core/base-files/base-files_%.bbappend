@@ -10,6 +10,7 @@ SRC_URI += " \
     file://sysctl.d/99-tiocsti.conf \
     file://sysctl.d/99-arp-own-interface.conf \
     file://sysctl.d/99-wendyos-hardening.conf \
+    file://modprobe.d/wendyos-unused-protocols.conf \
     "
 
 do_install:append() {
@@ -30,6 +31,9 @@ do_install:append() {
     install -m 0644 ${UNPACKDIR}/sysctl.d/99-tiocsti.conf ${D}${sysconfdir}/sysctl.d/
     install -m 0644 ${UNPACKDIR}/sysctl.d/99-arp-own-interface.conf ${D}${sysconfdir}/sysctl.d/
     install -m 0644 ${UNPACKDIR}/sysctl.d/99-wendyos-hardening.conf ${D}${sysconfdir}/sysctl.d/
+
+    install -d ${D}${sysconfdir}/modprobe.d
+    install -m 0644 ${UNPACKDIR}/modprobe.d/wendyos-unused-protocols.conf ${D}${sysconfdir}/modprobe.d/
 
     # Suppress the upstream Poky /etc/motd disclaimer.
     # Dynamic MOTD comes from update-motd via /etc/profile.d/motd.sh
