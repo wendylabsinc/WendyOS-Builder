@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Check the kernel hardening sysctls every image ships."""
+from fnmatch import fnmatch
 from pathlib import Path
 import re
 import unittest
@@ -14,6 +15,11 @@ EXPECTED = {
     'kernel.unprivileged_bpf_disabled': '1',
     'kernel.yama.ptrace_scope': '1',
     'net.core.bpf_jit_harden': '2',
+    'net.ipv4.conf.*.accept_redirects': '0',
+    'net.ipv4.conf.*.send_redirects': '0',
+    'net.ipv4.conf.*.log_martians': '1',
+    'net.ipv6.conf.*.accept_redirects': '0',
+    'net.ipv6.conf.*.accept_ra': '0',
 }
 
 
@@ -45,8 +51,18 @@ class KernelHardeningSysctlTest(unittest.TestCase):
                   if path != CONF and 'build' not in path.relative_to(ROOT).parts]
         self.assertTrue(others)
         clashes = [(str(path.relative_to(ROOT)), key) for path in others
-                   for key, _ in assignments(path.read_text(errors='replace')) if key in EXPECTED]
+                   for key, _ in assignments(path.read_text(errors='replace'))
+                   # An exact key in any file beats a pattern.
+                   if any(fnmatch(key, name) for name in EXPECTED)]
         self.assertEqual(clashes, [])
+
+    def test_no_image_forwards_ipv6_by_itself(self):
+        # The agent adds a DROP rule only when it turns forwarding on itself.
+        files = [str(path.relative_to(ROOT)) for path in ROOT.glob('**/*.conf')
+                 if 'build' not in path.relative_to(ROOT).parts
+                 and any(re.fullmatch(r'net\.ipv6\.conf\..+\.forwarding', key)
+                         for key, _ in assignments(path.read_text(errors='replace')))]
+        self.assertEqual(files, [])
 
 
 if __name__ == '__main__':
