@@ -27,13 +27,19 @@ do_install() {
     install -d ${D}${systemd_system_unitdir}/systemd-timesyncd.service.d
     install -m 0644 ${UNPACKDIR}/timesyncd-persist-clock.conf \
         ${D}${systemd_system_unitdir}/systemd-timesyncd.service.d/persist-clock.conf
+
+    # The mount needs its mount point in the image: systemd cannot create it on
+    # a read-only root.
+    install -d -m 0755 ${D}${localstatedir}/lib/systemd/timesync
 }
 
 FILES:${PN} += " \
     ${systemd_system_unitdir}/var-lib-systemd-timesync.mount \
     ${systemd_system_unitdir}/wendyos-timesync-state.service \
     ${systemd_system_unitdir}/systemd-timesyncd.service.d/persist-clock.conf \
-"
+    ${localstatedir}/lib/systemd/timesync \
+    "
+
 # OE ships timesyncd in systemd (enabled by its default PACKAGECONFIG), not a
 # separate systemd-timesyncd package.
 RDEPENDS:${PN} = "systemd coreutils"

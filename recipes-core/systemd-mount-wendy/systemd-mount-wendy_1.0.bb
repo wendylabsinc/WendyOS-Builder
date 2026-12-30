@@ -33,6 +33,12 @@ do_install() {
     install -d ${D}${systemd_system_unitdir}/bluetooth.service.d
     install -m 0644 ${UNPACKDIR}/bluetooth-persist-state.conf \
         ${D}${systemd_system_unitdir}/bluetooth.service.d/persist-state.conf
+
+    # The mounts need their mount points in the image: systemd cannot create them
+    # on a read-only root. bluetooth.service wants its state folder with mode 0700
+    # (StateDirectoryMode=).
+    install -d -m 0755 ${D}${localstatedir}/lib/wendy
+    install -d -m 0700 ${D}${localstatedir}/lib/bluetooth
 }
 
 FILES:${PN} += " \
@@ -40,6 +46,8 @@ FILES:${PN} += " \
     ${systemd_system_unitdir}/var-lib-bluetooth.mount \
     ${systemd_system_unitdir}/wendyos-bluetooth-state.service \
     ${systemd_system_unitdir}/bluetooth.service.d/persist-state.conf \
-"
+    ${localstatedir}/lib/wendy \
+    ${localstatedir}/lib/bluetooth \
+    "
 
 RDEPENDS:${PN} = "systemd"

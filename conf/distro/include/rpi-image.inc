@@ -46,17 +46,6 @@ WIC_CREATE_EXTRA_ARGS ?= "--no-fstab-update"
 create_rpi_mountpoints() {
     mkdir -p ${IMAGE_ROOTFS}/config
     mkdir -p ${IMAGE_ROOTFS}/data
-
-    # Bind-mount targets for the persistent /data volumes (var-lib-wendy.mount,
-    # var-lib-containerd.mount: /data/wendy -> /var/lib/wendy, /data/containerd ->
-    # /var/lib/containerd). Those units use x-systemd.mkdir, but it only creates
-    # the target on a WRITABLE fs; on the read-only A/B rootfs (and with the
-    # volatile /var/lib bind skipped on blacksail systemd 259) it can't, so the
-    # bind mounts fail and wendyos-agent/containerd never start. Pre-create the
-    # targets so the binds succeed regardless of /var/lib writability. (Bind
-    # mounts overlay these empty dirs with the /data sources.)
-    mkdir -p ${IMAGE_ROOTFS}/var/lib/wendy
-    mkdir -p ${IMAGE_ROOTFS}/var/lib/containerd
 }
 
 ROOTFS_POSTPROCESS_COMMAND:append = " create_rpi_mountpoints"

@@ -22,8 +22,15 @@ SYSTEMD_AUTO_ENABLE = "enable"
 do_install() {
     install -d ${D}${systemd_system_unitdir}
     install -m 0644 ${UNPACKDIR}/var-lib-tee.mount ${D}${systemd_system_unitdir}/var-lib-tee.mount
+
+    # The mount needs its mount point in the image: systemd cannot create it on
+    # a read-only root.
+    install -d -m 0755 ${D}${localstatedir}/lib/tee
 }
 
-FILES:${PN} += "${systemd_system_unitdir}/var-lib-tee.mount"
+FILES:${PN} += " \
+    ${systemd_system_unitdir}/var-lib-tee.mount \
+    ${localstatedir}/lib/tee \
+    "
 
 RDEPENDS:${PN} = "systemd"

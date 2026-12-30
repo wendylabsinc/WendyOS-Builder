@@ -25,6 +25,7 @@ def install_recipe(name, root):
     subprocess.run(["sh", "-eu", "-c", body[1]], check=True, env={
         **os.environ, "D": str(root), "UNPACKDIR": str(recipe.parent / "files"),
         "systemd_system_unitdir": "/" + str(UNITDIR),
+        "localstatedir": "/var",
     })
     return {p.relative_to(root) for p in root.rglob("*") if p.is_file()}
 

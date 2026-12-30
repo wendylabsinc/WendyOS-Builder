@@ -25,13 +25,11 @@ do_image_wic[depends] += " \
 WIC_CREATE_EXTRA_ARGS ?= "--no-fstab-update"
 WICVARS:append = " WENDYOS_CONFIG_PART_SIZE_MB"
 
-# Pre-create /config, /data and the /data bind targets, so no mount depends on
-# a directory being created at boot.
+# Pre-create /config and /data, so their mounts do not depend on a directory
+# being created at boot.
 create_rockchip_mountpoints() {
     install -d -m 0755 ${IMAGE_ROOTFS}/config
     install -d -m 0755 ${IMAGE_ROOTFS}/data
-    install -d -m 0755 ${IMAGE_ROOTFS}/var/lib/wendy
-    install -d -m 0755 ${IMAGE_ROOTFS}/var/lib/containerd
 }
 ROOTFS_POSTPROCESS_COMMAND:append = " create_rockchip_mountpoints"
 

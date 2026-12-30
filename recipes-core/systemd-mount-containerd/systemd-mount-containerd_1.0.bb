@@ -18,8 +18,15 @@ SYSTEMD_AUTO_ENABLE = "enable"
 do_install() {
     install -d ${D}${systemd_system_unitdir}
     install -m 0644 ${UNPACKDIR}/var-lib-containerd.mount ${D}${systemd_system_unitdir}/var-lib-containerd.mount
+
+    # The mount needs its mount point in the image: systemd cannot create it on
+    # a read-only root.
+    install -d -m 0755 ${D}${localstatedir}/lib/containerd
 }
 
-FILES:${PN} += "${systemd_system_unitdir}/var-lib-containerd.mount"
+FILES:${PN} += " \
+    ${systemd_system_unitdir}/var-lib-containerd.mount \
+    ${localstatedir}/lib/containerd \
+    "
 
 RDEPENDS:${PN} = "systemd"
