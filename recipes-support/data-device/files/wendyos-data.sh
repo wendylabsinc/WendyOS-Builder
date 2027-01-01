@@ -111,6 +111,10 @@ RECORD_NAME=.encryption
 # etc-overlay/.systemd-etc-workdir, and the kernel empties that folder at every
 # mount, so it holds nothing worth carrying.
 #
+# The list also covers NetworkManager's state folder, which
+# var-lib-NetworkManager.mount binds from /data: its key, the Wi-Fi switch and
+# the DHCP leases. The entry must equal the folder name in What= of that unit.
+#
 # Sealed, because /config is plain and writable by anyone holding the disk:
 # the device key and the Wi-Fi passwords must not be readable there. What
 # unseals is still checked (holds_only_identity) before it enters the volume.
@@ -119,7 +123,8 @@ etc/wendyos/device-uuid \
 etc/wendyos/device-name \
 etc/NetworkManager/system-connections \
 etc/wendy-agent \
-etc-overlay/etc"
+etc-overlay/etc \
+NetworkManager"
 
 # ONE ARCHIVE, not a mirrored copy of the tree, because /config is FAT32 and
 # FAT can hold neither of the two things that matter here. Measured on a Thor:

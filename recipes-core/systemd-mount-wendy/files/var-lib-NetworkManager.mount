@@ -1,0 +1,31 @@
+[Unit]
+Description=Bind mount /var/lib/NetworkManager (NetworkManager state) from data partition
+Documentation=man:systemd.mount(5)
+
+# NetworkManager keeps its key, the Wi-Fi switch, the DHCP leases and the
+# last-used times of the saved networks in this folder. On the root partition
+# each A/B slot has its own copy, so every update starts with a new key. On
+# /data the folder is the same for both slots.
+RequiresMountsFor=/data
+After=data.mount
+After=wendyos-data-resize.service
+
+# Ordered before NetworkManager and not required by it. When /data fails to
+# mount, NetworkManager must still start, on the folder of the root partition:
+# a device without network cannot be reached for a repair. Do not add
+# RequiresMountsFor= or Requires= for this mount to NetworkManager.service.
+Before=NetworkManager.service
+DefaultDependencies=no
+
+[Mount]
+# The conversion of /data to an encrypted volume carries this folder by its
+# name: PRESERVE_ITEMS in wendyos-data.sh holds the same name.
+What=/data/NetworkManager
+Where=/var/lib/NetworkManager
+Type=none
+Options=bind,nosuid,nodev,noexec
+# systemd makes the folder on /data with this mode. It holds the key.
+DirectoryMode=0700
+
+[Install]
+WantedBy=local-fs.target
