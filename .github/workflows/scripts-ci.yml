@@ -134,6 +134,8 @@ on:
       - 'scripts/rootwait_test.py'
       - 'recipes-core/initrdscripts/initramfs-module-rootwait_1.0.bb'
       - 'recipes-core/initrdscripts/initramfs-module-rootwait/**'
+      - 'scripts/machine_id_test.py'
+      - 'recipes-core/machine-id/**'
       - 'scripts/uart_login_gate_test.py'
       - 'recipes-core/base-files/files/rpi-wendy*-fstab'
       - 'recipes-core/base-files/files/x86-wendy-fstab'
@@ -302,6 +304,8 @@ on:
       - 'scripts/rootwait_test.py'
       - 'recipes-core/initrdscripts/initramfs-module-rootwait_1.0.bb'
       - 'recipes-core/initrdscripts/initramfs-module-rootwait/**'
+      - 'scripts/machine_id_test.py'
+      - 'recipes-core/machine-id/**'
       - 'scripts/uart_login_gate_test.py'
       - 'recipes-core/base-files/files/rpi-wendy*-fstab'
       - 'recipes-core/base-files/files/x86-wendy-fstab'
@@ -597,6 +601,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y busybox
           python3 -m unittest scripts/rootwait_test.py -v
+
+      # The initramfs step runs as PID 1: a mistake there is a unit that never boots.
+      - name: Check the stored machine ID
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y busybox
+          python3 -m unittest scripts/machine_id_test.py -v
 
       # A unit whose TnSpec name the capsule lacks rejects it, and its OTA rolls back.
       - name: Check Orin capsule TnSpec coverage

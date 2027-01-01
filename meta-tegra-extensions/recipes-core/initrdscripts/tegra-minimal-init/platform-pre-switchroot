@@ -1,0 +1,24 @@
+# shellcheck shell=sh
+# Sourced by /init, which is PID 1: an exit or a failed expansion here panics the kernel.
+# /init has mounted the root on /mnt. This mounts its /run and puts the machine ID stored
+# on /config there for systemd.
+machineid_module=/init.d/95-machineid
+
+machineid_hook_log() {
+    if ! echo "<3>machineid: $1" 2>/dev/null >/dev/kmsg; then
+        echo "machineid: $1"
+    fi
+}
+
+# systemd leaves a /run that is mounted already as it is. So the options are the ones of
+# WENDYOS_RUN_MOUNT_OPTS, which the recipe fills in.
+if ! mount -t tmpfs -o @WENDYOS_RUN_MOUNT_OPTS@ tmpfs /mnt/run; then
+    machineid_hook_log "cannot mount /mnt/run: the stored machine ID is not handed over"
+elif [ ! -f "$machineid_module" ]; then
+    machineid_hook_log "$machineid_module is missing: the stored machine ID is not handed over"
+else
+    # shellcheck source=/dev/null
+    . "$machineid_module"
+    # shellcheck disable=SC2154 # set by /init
+    machineid_handover "$rootdev" /mnt/run
+fi

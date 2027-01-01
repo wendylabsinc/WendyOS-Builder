@@ -1,0 +1,18 @@
+[Unit]
+Description=Store the machine ID on /config
+
+# Wants, never RequiresMountsFor=: the entries of /config are nofail, and the
+# script handles a /config that is not mounted.
+WantsMountsFor=/config
+
+# On Jetson the conversion of /config ends in a restart. The ID must be on
+# /config before it.
+Before=wendyos-config-convert.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/machine-id.sh
+
+[Install]
+WantedBy=multi-user.target

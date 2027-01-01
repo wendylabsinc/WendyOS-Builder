@@ -1,0 +1,245 @@
+#!/bin/sh
+# Hands the machine ID stored on /config to systemd, in the file machine-id of
+# the folder that becomes /run. systemd reads that file before it makes an ID.
+# It must be there before systemd starts, so this runs in the initramfs.
+#
+# /config is the partition with that name on the disk of the root, never on
+# another disk. When more than one matches, none is taken.
+#
+# /init sources this file into its own shell, which is PID 1, and the kernel
+# panics when PID 1 ends. Nothing here may end that shell: no exit, no set -e
+# or set -u, no arithmetic on a value not checked to be a number, and no
+# failing redirection on a special builtin such as ":". Every step may fail,
+# and the boot goes on without a stored ID.
+#
+# Our own initramfs calls machineid_run. Jetson's calls machineid_handover from
+# /etc/platform-pre-switchroot.
+
+machineid_kmsg=/dev/kmsg
+machineid_devdir=/dev
+machineid_sysclass=/sys/class/block
+machineid_file=@@MACHINE_ID_FILE@@
+
+# $1 is the kernel log level: 6 for the normal course, 4 when nothing is handed
+# over, 3 for an error. Jetson's /init has no msg function.
+machineid_log() {
+    if echo "<$1>machineid: $2" 2>/dev/null >"$machineid_kmsg"; then
+        return 0
+    fi
+
+    if command -v msg >/dev/null 2>&1; then
+        msg "machineid: $2"
+    else
+        echo "machineid: $2"
+    fi
+}
+
+# systemd takes an ID of 32 zeros from /run/machine-id, so it is refused here.
+machineid_valid() {
+    case "$1" in
+        *[!0123456789abcdef]*)
+            return 1
+            ;;
+        *[!0]*)
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+    [ "${#1}" -eq 32 ]
+}
+
+# Sets machineid_disk to the /sys folder of the disk that holds partition $1.
+machineid_locate() {
+    machineid_name=${1#"$machineid_devdir"/}
+    case "$machineid_name" in
+        "" | *[!a-zA-Z0-9_-]*)
+            machineid_name=""
+            ;;
+    esac
+    if [ -z "$machineid_name" ] || [ "$1" != "$machineid_devdir/$machineid_name" ]; then
+        machineid_log 4 "the root '$1' is not a path $machineid_devdir/<name>: nothing handed over"
+        return 1
+    fi
+
+    machineid_sys=$(readlink -f "$machineid_sysclass/$machineid_name" 2>/dev/null)
+    if [ -z "$machineid_sys" ] || [ ! -f "$machineid_sys/partition" ]; then
+        machineid_log 4 "the root $1 is not a disk partition: nothing handed over"
+        return 1
+    fi
+
+    machineid_disk=${machineid_sys%/*}
+}
+
+# Sets machineid_partname and machineid_devname from the uevent file of the
+# partition folder $1.
+machineid_uevent() {
+    machineid_partname=""
+    machineid_devname=""
+    machineid_event=$(cat "$1/uevent" 2>/dev/null)
+    while IFS= read -r machineid_line; do
+        case "$machineid_line" in
+            PARTNAME=*)
+                machineid_partname=${machineid_line#PARTNAME=}
+                ;;
+            DEVNAME=*)
+                machineid_devname=${machineid_line#DEVNAME=}
+                ;;
+        esac
+    done <<END
+$machineid_event
+END
+}
+
+# False when machineid_devname is not a plain kernel name. Such a name is never
+# put into a /dev path.
+machineid_plain() {
+    case "$machineid_devname" in
+        "" | *[!a-zA-Z0-9_-]*)
+            machineid_log 4 "a partition of ${machineid_disk##*/} has the device name '$machineid_devname', which is not a plain kernel name: nothing handed over"
+            return 1
+            ;;
+    esac
+}
+
+# Sets machineid_found to the partitions of the disk named config, and
+# machineid_named when any partition of the disk has a name.
+machineid_by_name() {
+    machineid_found=""
+    machineid_named=""
+    for machineid_dir in "$machineid_disk"/*; do
+        if [ ! -f "$machineid_dir/partition" ]; then
+            continue
+        fi
+
+        machineid_uevent "$machineid_dir"
+        if [ -n "$machineid_partname" ]; then
+            machineid_named=yes
+        fi
+
+        if [ "$machineid_partname" = config ]; then
+            machineid_plain || return 1
+            machineid_found="$machineid_found $machineid_devname"
+        fi
+    done
+}
+
+# The same by filesystem label, for a disk whose table holds no names (MBR).
+machineid_by_label() {
+    machineid_found=""
+    for machineid_dir in "$machineid_disk"/*; do
+        if [ ! -f "$machineid_dir/partition" ]; then
+            continue
+        fi
+
+        machineid_uevent "$machineid_dir"
+        machineid_plain || return 1
+        # -p reads the partition itself. Without it blkid keeps a cache file in /run.
+        machineid_label=$(blkid -p -s LABEL -o value "$machineid_devdir/$machineid_devname" 2>/dev/null)
+        if [ "$machineid_label" = config ]; then
+            machineid_found="$machineid_found $machineid_devname"
+        fi
+    done
+}
+
+# Sets machineid_part to the kernel name of the /config partition.
+machineid_find() {
+    machineid_part=""
+    machineid_how="named config"
+    machineid_by_name || return 1
+    if [ -z "$machineid_found" ] && [ -z "$machineid_named" ]; then
+        if ! command -v blkid >/dev/null 2>&1; then
+            machineid_log 4 "the partitions of ${machineid_disk##*/} have no names, and there is no blkid to read labels: nothing handed over"
+            return 1
+        fi
+
+        machineid_how="with the label config"
+        machineid_by_label || return 1
+    fi
+
+    machineid_found=${machineid_found# }
+    case "$machineid_found" in
+        "")
+            machineid_log 4 "no partition $machineid_how on ${machineid_disk##*/}: nothing handed over"
+            return 1
+            ;;
+        *" "*)
+            machineid_log 4 "more than one partition $machineid_how on ${machineid_disk##*/}: $machineid_found: nothing handed over"
+            return 1
+            ;;
+    esac
+    machineid_part=$machineid_found
+}
+
+# Sets machineid_id to the valid ID stored on /config, or to nothing. Mounts
+# below $1, the folder that becomes /run: a mount that stays is then seen in the
+# running system, and the conversion of /config does not format under it.
+machineid_read() {
+    machineid_id=""
+    machineid_dev=$machineid_devdir/$machineid_part
+    machineid_mnt=$1/machineid-config
+    if ! mkdir -p "$machineid_mnt" 2>/dev/null; then
+        machineid_log 3 "cannot make the folder $machineid_mnt: nothing handed over"
+        return 0
+    fi
+
+    # ext4 after the conversion of /config, FAT before it.
+    if mount -t ext4 -o ro "$machineid_dev" "$machineid_mnt" 2>/dev/null; then
+        machineid_type=ext4
+    elif mount -t vfat -o ro,codepage=437,iocharset=iso8859-1 "$machineid_dev" "$machineid_mnt" 2>/dev/null; then
+        machineid_type=vfat
+    else
+        machineid_log 4 "cannot mount $machineid_dev as ext4 or vfat: nothing handed over"
+        rmdir "$machineid_mnt" 2>/dev/null
+        return 0
+    fi
+
+    machineid_log 6 "/config is $machineid_dev ($machineid_type), the partition $machineid_how on ${machineid_disk##*/}"
+    if [ ! -f "$machineid_mnt/$machineid_file" ]; then
+        machineid_log 4 "no file $machineid_file on $machineid_dev: nothing handed over"
+    else
+        # Read with a limit: a very large file would use up the memory and end this
+        # shell. The limit is longer than an ID with its line end, so text right
+        # after a valid ID is read too and the file is refused.
+        machineid_id=$(dd if="$machineid_mnt/$machineid_file" bs=64 count=1 2>/dev/null)
+        if ! machineid_valid "$machineid_id"; then
+            machineid_id=""
+            machineid_log 4 "the file $machineid_file on $machineid_dev holds no valid machine ID: nothing handed over"
+        fi
+    fi
+
+    if umount "$machineid_mnt" 2>/dev/null; then
+        rmdir "$machineid_mnt" 2>/dev/null
+    else
+        machineid_log 3 "cannot unmount $machineid_mnt: the conversion of /config will refuse to format while it is mounted"
+    fi
+}
+
+# $1 is the root device, $2 the folder that becomes /run. Always returns 0.
+machineid_handover() {
+    machineid_locate "$1" || return 0
+    machineid_find || return 0
+    machineid_read "$2"
+    if [ -z "$machineid_id" ]; then
+        return 0
+    fi
+
+    if echo "$machineid_id" 2>/dev/null >"$2/machine-id"; then
+        machineid_log 6 "wrote the stored machine ID $machineid_id to $2/machine-id for systemd"
+    else
+        # A failed write can leave an empty file.
+        rm -f "$2/machine-id" 2>/dev/null
+        machineid_log 3 "cannot write $2/machine-id: nothing handed over"
+    fi
+    return 0
+}
+
+machineid_enabled() {
+    return 0
+}
+
+# rootwait has put the device path of the root into bootparam_root.
+machineid_run() {
+    # shellcheck disable=SC2154 # set by /init
+    machineid_handover "$bootparam_root" /run
+}

@@ -30,9 +30,11 @@ class NetworkOwnershipTest(unittest.TestCase):
                     script = re.sub(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}', lambda m: values[m[1]], body)
                     subprocess.run(['sh', '-eu'], input=script, text=True, check=True)
                     installed = {str(p.relative_to(tmp)): p for p in Path(tmp).rglob('*') if p.is_file()}
-                    # The mask is a link to /dev/null, which is_file() leaves out.
-                    mask = Path(tmp) / 'etc/systemd/system/systemd-networkd-persistent-storage.service'
-                    self.assertEqual(os.readlink(mask), '/dev/null')
+                    # A mask is a link to /dev/null, which is_file() leaves out.
+                    for unit in ('systemd-networkd-persistent-storage.service',
+                                 'systemd-machine-id-commit.service'):
+                        mask = Path(tmp) / 'etc/systemd/system' / unit
+                        self.assertEqual(os.readlink(mask), '/dev/null')
                     expected = {
                         'usr/lib/systemd/networkd.conf.d/50-wendyos-agent-policy.conf': 'wendyos-agent-policy.conf',
                     }

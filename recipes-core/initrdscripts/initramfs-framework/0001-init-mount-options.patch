@@ -6,6 +6,8 @@ leaves a mount point that is already mounted alone. So the booted system
 keeps /run with mode 1777 and without nosuid and nodev, and /proc and
 /sys without nosuid, nodev and noexec. Each mount now gets the options
 that systemd's mount table (src/shared/mount-setup.c) uses for it.
+The options for /run are a placeholder that the recipe fills in from
+WENDYOS_RUN_MOUNT_OPTS.
 
 On /dev the kernel applies only nosuid and strictatime. A mount of
 devtmpfs takes the mount the kernel already has, so mode and size
@@ -25,7 +27,7 @@ Signed-off-by: Adrian Bularca <adrian.bularca@gmail.com>
 -mount -t tmpfs tmpfs /run
 +mount -t proc -o nosuid,nodev,noexec proc /proc
 +mount -t sysfs -o nosuid,nodev,noexec sysfs /sys
-+mount -t tmpfs -o mode=0755,nosuid,nodev,strictatime,size=20%,nr_inodes=800k tmpfs /run
++mount -t tmpfs -o @WENDYOS_RUN_MOUNT_OPTS@ tmpfs /run
  mkdir -p /run/lock
  
  # populate bootparam environment

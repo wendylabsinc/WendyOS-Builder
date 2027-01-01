@@ -37,6 +37,7 @@ RDEPENDS:${PN} = " \
     xdg-dbus-proxy \
     usb-power-config \
     data-device \
+    machine-id \
     "
 
 # Recipes that bind-mount or otherwise depend on the /data partition the

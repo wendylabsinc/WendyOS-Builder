@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RECIPE_DIR = ROOT / "meta-tegra-extensions/recipes-core/initrdscripts"
 FILES = RECIPE_DIR / "tegra-minimal-init"
 HELPER = FILES / "wendyos-find-root.sh"
+HOOK = FILES / "platform-pre-switchroot"
 BBAPPEND = RECIPE_DIR / "tegra-minimal-init_%.bbappend"
 # The recipe's own list: a patch dropped there is missing from the scripts under test too.
 PATCHES = [FILES / name for name in re.findall(r"file://(\S+\.patch)", BBAPPEND.read_text())]
@@ -1019,18 +1020,22 @@ class BbappendTests(unittest.TestCase):
                 continue
             continued = line.endswith("\\")
             in_function = line.endswith("{")
-            name = re.match(r"(?:python\s+|fakeroot\s+)*([^\s=?:+.(]+(?::[\w-]+)*)", line).group(1)
+            name = re.match(r"(?:python\s+|fakeroot\s+)*([^\s=?:+.(]+(?::[\w${}-]+)*)", line).group(1)
             if name != "FILESEXTRAPATHS:prepend":
                 self.assertRegex(name, r":tegra(:|$)", line)
 
-    def run_install(self, preboot=None, init=None, bootdrive="/dev/nvme0n1"):
+    # Not the real options, so a value written into the hook itself is noticed.
+    RUN_MOUNT_OPTS = "mode=0700,size=1%"
+
+    def run_install(self, preboot=None, init=None, bootdrive="/dev/nvme0n1",
+                    run_mount_opts=RUN_MOUNT_OPTS):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         image, unpack = Path(tmp.name) / "image", Path(tmp.name) / "unpack"
         image.mkdir()
         unpack.mkdir()
         # do_patch has already patched meta-tegra's scripts in UNPACKDIR.
-        for source in (HELPER, INIT, PREBOOT):
+        for source in (HELPER, HOOK, INIT, PREBOOT):
             shutil.copy(source, unpack / source.name)
         if preboot is not None:
             (unpack / PREBOOT.name).write_text(preboot)
@@ -1041,7 +1046,8 @@ class BbappendTests(unittest.TestCase):
                                      ("do_install:append:tegra", self.text))]
         values = {"D": image, "UNPACKDIR": unpack, "sysconfdir": "/etc",
                   "base_sbindir": "/usr/sbin", "TNSPEC_BOOTDEV": "nvme0n1p1",
-                  "TEGRA_MINIMAL_INIT_BOOTDRIVE": bootdrive}
+                  "TEGRA_MINIMAL_INIT_BOOTDRIVE": bootdrive,
+                  "WENDYOS_RUN_MOUNT_OPTS": run_mount_opts}
         script = re.sub(r"\$\{(\w+)\}", lambda m: str(values[m.group(1)]), "".join(bodies))
         # bitbake runs shell tasks with -e and provides bbfatal; mknod needs root, so it is a no-op.
         result = subprocess.run(["sh", "-ec", 'bbfatal() { echo "$*" >&2; exit 1; }\n'
@@ -1054,6 +1060,10 @@ class BbappendTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((image / "init").read_text(), INIT.read_text())
         self.assertEqual((image / "usr/sbin/wendyos-find-root").read_text(), HELPER.read_text())
+        hook = HOOK.read_text()
+        self.assertEqual(hook.count("@WENDYOS_RUN_MOUNT_OPTS@"), 1)
+        self.assertEqual((image / "etc/platform-pre-switchroot").read_text(),
+                         hook.replace("@WENDYOS_RUN_MOUNT_OPTS@", self.RUN_MOUNT_OPTS))
         preboot = (image / "etc/platform-preboot").read_text()
         self.assertIn("\nbootdrive=/dev/nvme0n1\n", preboot)
         self.assertNotIn("@@", preboot)
@@ -1061,8 +1071,10 @@ class BbappendTests(unittest.TestCase):
         findroot = re.search(r"^findroot=(.*)$", preboot, re.M).group(1)
         self.assertEqual((image / findroot.lstrip("/")).read_text(), HELPER.read_text())
         modes = {path: stat.S_IMODE((image / path).stat().st_mode)
-                 for path in ("init", "etc/platform-preboot", "usr/sbin/wendyos-find-root")}
+                 for path in ("init", "etc/platform-preboot", "etc/platform-pre-switchroot",
+                              "usr/sbin/wendyos-find-root")}
         self.assertEqual(modes, {"init": 0o755, "etc/platform-preboot": 0o644,
+                                 "etc/platform-pre-switchroot": 0o644,
                                  "usr/sbin/wendyos-find-root": 0o755})
 
     def test_unpatched(self):
@@ -1078,7 +1090,9 @@ class BbappendTests(unittest.TestCase):
     def test_upstream_lines(self):
         # The lines of meta-tegra's /init that the patches rely on and do not change.
         for line, message in (("mount -t efivarfs", "no longer mounts efivarfs"),
-                              (". /etc/platform-preboot", "no longer runs /etc/platform-preboot")):
+                              (". /etc/platform-preboot", "no longer runs /etc/platform-preboot"),
+                              (". /etc/platform-pre-switchroot",
+                               "no longer runs /etc/platform-pre-switchroot")):
             with self.subTest(line=line):
                 kept = [text for text in INIT.read_text().splitlines(True) if line not in text]
                 self.assertEqual(len(kept), len(INIT.read_text().splitlines()) - 1)
@@ -1104,6 +1118,11 @@ class BbappendTests(unittest.TestCase):
         result, _ = self.run_install(preboot=PREBOOT.read_text() + "x=@@UNKNOWN@@\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("@@ token", result.stderr)
+
+    def test_empty_run_mount_options_fail_the_build(self):
+        result, _ = self.run_install(run_mount_opts="")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("WENDYOS_RUN_MOUNT_OPTS is empty", result.stderr)
 
 
 # CI must run this, never skip it.

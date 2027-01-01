@@ -74,6 +74,14 @@ do_install:append() {
     # logs no error: set PersistLeases=runtime or remove the mask.
     install -d ${D}${sysconfdir}/systemd/system
     ln -sf /dev/null ${D}${sysconfdir}/systemd/system/systemd-networkd-persistent-storage.service
+
+    # Mask the unit that writes a machine ID kept in RAM into /etc/machine-id.
+    # The machine ID is kept on /config and handed to systemd through
+    # /run/machine-id (recipe machine-id). On a read-only root this unit, when
+    # it starts after the /etc overlay is laid, would write a second copy of
+    # the ID into the overlay on /data. Remove the mask only when
+    # /etc/machine-id becomes the place where the ID is kept.
+    ln -sf /dev/null ${D}${sysconfdir}/systemd/system/systemd-machine-id-commit.service
 }
 
 # Package the net-online policy files (paths absent for the other manager are
@@ -85,4 +93,5 @@ FILES:${PN} += " \
     ${systemd_unitdir}/network/80-wired.network.d \
     ${systemd_unitdir}/network/80-wifi-adhoc.network.d \
     ${sysconfdir}/systemd/system/systemd-networkd-persistent-storage.service \
+    ${sysconfdir}/systemd/system/systemd-machine-id-commit.service \
     "
