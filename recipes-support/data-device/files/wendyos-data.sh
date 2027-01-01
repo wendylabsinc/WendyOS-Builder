@@ -114,9 +114,9 @@ RECORD_NAME=.encryption
 # The list also covers NetworkManager's state folder (its key, the Wi-Fi switch
 # and the DHCP leases), the folder of the radio switches and the folder of the
 # Jetson power mode. A mount unit of the recipe systemd-mount-wendy binds each of
-# them from /data. An entry must equal the folder name in What= of its unit. On a
-# board without one of these folders its entry names nothing: the script packs
-# only what is there.
+# them from /data. An entry must equal the path below /data in What= of its
+# unit. On a board without one of these folders its entry names nothing: the
+# script packs only what is there.
 #
 # Sealed, because /config is plain and writable by anyone holding the disk:
 # the device key and the Wi-Fi passwords must not be readable there. What
@@ -127,9 +127,9 @@ etc/wendyos/device-name \
 etc/NetworkManager/system-connections \
 etc/wendy-agent \
 etc-overlay/etc \
-NetworkManager \
-systemd-rfkill \
-nvpmodel"
+var/lib/NetworkManager \
+var/lib/systemd/rfkill \
+var/lib/nvpmodel"
 
 # ONE ARCHIVE, not a mirrored copy of the tree, because /config is FAT32 and
 # FAT can hold neither of the two things that matter here. Measured on a Thor:

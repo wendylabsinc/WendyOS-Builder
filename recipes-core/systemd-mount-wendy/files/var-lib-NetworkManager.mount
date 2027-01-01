@@ -19,8 +19,8 @@ DefaultDependencies=no
 
 [Mount]
 # The conversion of /data to an encrypted volume carries this folder by its
-# name: PRESERVE_ITEMS in wendyos-data.sh holds the same name.
-What=/data/NetworkManager
+# path below /data: PRESERVE_ITEMS in wendyos-data.sh holds the same path.
+What=/data/var/lib/NetworkManager
 Where=/var/lib/NetworkManager
 Type=none
 Options=bind,nosuid,nodev,noexec

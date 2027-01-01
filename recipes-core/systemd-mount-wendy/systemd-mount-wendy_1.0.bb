@@ -13,6 +13,10 @@ inherit systemd
 
 FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 
+# The source of a new bind is /data plus the real path of the folder, such as
+# /data/var/lib/NetworkManager. No other name is made up for it. A bind that
+# devices in use already hold keeps its source: after a rollback the other
+# slot looks for the folder there.
 SRC_URI = " \
     file://var-lib-wendy.mount \
     file://var-lib-bluetooth.mount \

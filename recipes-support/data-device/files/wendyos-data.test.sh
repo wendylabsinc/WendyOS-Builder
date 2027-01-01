@@ -303,15 +303,15 @@ if mount -t ext4 -o ro "\$(cat "${WORK}/data-part")" "${MNT}" 2>/dev/null; then
     if [ -f "${MNT}/etc/wendyos/device-uuid" ]; then
         cat "${MNT}/etc/wendyos/device-uuid" > "${WORK}/seen-uuid"
     fi
-    if [ -f "${MNT}/NetworkManager/secret_key" ]; then
-        stat -c %a "${MNT}/NetworkManager" "${MNT}/NetworkManager/secret_key" > "${WORK}/seen-nm"
-        cat "${MNT}/NetworkManager/secret_key" >> "${WORK}/seen-nm"
+    if [ -f "${MNT}/var/lib/NetworkManager/secret_key" ]; then
+        stat -c %a "${MNT}/var/lib/NetworkManager" "${MNT}/var/lib/NetworkManager/secret_key" > "${WORK}/seen-nm"
+        cat "${MNT}/var/lib/NetworkManager/secret_key" >> "${WORK}/seen-nm"
     fi
-    if [ -f "${MNT}/systemd-rfkill/platform-3610000.usb-usb-0:3:1.0:bluetooth" ]; then
-        cat "${MNT}/systemd-rfkill/platform-3610000.usb-usb-0:3:1.0:bluetooth" > "${WORK}/seen-rfkill"
+    if [ -f "${MNT}/var/lib/systemd/rfkill/platform-3610000.usb-usb-0:3:1.0:bluetooth" ]; then
+        cat "${MNT}/var/lib/systemd/rfkill/platform-3610000.usb-usb-0:3:1.0:bluetooth" > "${WORK}/seen-rfkill"
     fi
-    if [ -f "${MNT}/nvpmodel/status" ]; then
-        cat "${MNT}/nvpmodel/status" > "${WORK}/seen-nvpmodel"
+    if [ -f "${MNT}/var/lib/nvpmodel/status" ]; then
+        cat "${MNT}/var/lib/nvpmodel/status" > "${WORK}/seen-nvpmodel"
     fi
     umount "${MNT}"
 fi
@@ -771,13 +771,14 @@ fi
 # --- (i) the identity goes into the new volume --------------------------------
 used_board
 mount -t ext4 "${DATA}" "${MNT}" || die "cannot mount /data to write the NetworkManager key, the radio switch file and the power mode file"
-mkdir -m 0700 "${MNT}/NetworkManager"
-echo "the NetworkManager key" > "${MNT}/NetworkManager/secret_key"
-chmod 0600 "${MNT}/NetworkManager/secret_key"
-mkdir -m 0755 "${MNT}/systemd-rfkill"
-echo 1 > "${MNT}/systemd-rfkill/platform-3610000.usb-usb-0:3:1.0:bluetooth"
-mkdir -m 0755 "${MNT}/nvpmodel"
-echo "pmode:0002" > "${MNT}/nvpmodel/status"
+mkdir -p "${MNT}/var/lib/systemd"
+mkdir -m 0700 "${MNT}/var/lib/NetworkManager"
+echo "the NetworkManager key" > "${MNT}/var/lib/NetworkManager/secret_key"
+chmod 0600 "${MNT}/var/lib/NetworkManager/secret_key"
+mkdir -m 0755 "${MNT}/var/lib/systemd/rfkill"
+echo 1 > "${MNT}/var/lib/systemd/rfkill/platform-3610000.usb-usb-0:3:1.0:bluetooth"
+mkdir -m 0755 "${MNT}/var/lib/nvpmodel"
+echo "pmode:0002" > "${MNT}/var/lib/nvpmodel/status"
 umount "${MNT}" || die "cannot unmount /data"
 arm_encryption
 rm -f "${WORK}/seen-uuid" "${WORK}/seen-nm" "${WORK}/seen-rfkill" "${WORK}/seen-nvpmodel" "${WORK}/creds-calls" "${WORK}/seen-stamp"

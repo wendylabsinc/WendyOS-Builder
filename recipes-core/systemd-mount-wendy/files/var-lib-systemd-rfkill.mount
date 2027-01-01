@@ -19,8 +19,8 @@ DefaultDependencies=no
 
 [Mount]
 # The conversion of /data to an encrypted volume carries this folder by its
-# name: PRESERVE_ITEMS in wendyos-data.sh holds the same name.
-What=/data/systemd-rfkill
+# path below /data: PRESERVE_ITEMS in wendyos-data.sh holds the same path.
+What=/data/var/lib/systemd/rfkill
 Where=/var/lib/systemd/rfkill
 Type=none
 Options=bind,nosuid,nodev,noexec
