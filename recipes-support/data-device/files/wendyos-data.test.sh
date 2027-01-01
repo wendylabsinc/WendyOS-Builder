@@ -51,7 +51,8 @@
 #
 #   (i) the conversion gets as far as the new volume: the identity is written
 #       inside it, and only a sealed copy waits on /config for a rollback.
-#       NetworkManager's state folder goes with it, with its modes kept.
+#       NetworkManager's state folder goes with it, with its modes kept, and so
+#       does the radio switch file.
 #   (j) the identity cannot be sealed, or (k) the sealed copy does not unseal:
 #       the conversion stops before the wipe and /data keeps the identity.
 #   (l) the identity cannot be written into the new volume: the conversion
@@ -281,9 +282,10 @@ make_creds "${CRYPT}"
 
 # Crypt tools that let the conversion past luksFormat. The "container" is the
 # partition itself: open links /dev/mapper/NAME to it, close removes the link.
-# The enrolment then fails, after copying out the uuid and the NetworkManager
-# key (with the modes of its folder and file) the conversion wrote into the new
-# volume, because the rollback that follows erases the volume.
+# The enrolment then fails, after copying out the uuid, the NetworkManager key
+# (with the modes of its folder and file) and the radio switch file the
+# conversion wrote into the new volume, because the rollback that follows erases
+# the volume.
 CRYPT_OPEN="${WORK}/crypt-open"
 mkdir -p "${CRYPT_OPEN}"
 cat > "${CRYPT_OPEN}/cryptsetup" <<'EOF'
@@ -304,6 +306,9 @@ if mount -t ext4 -o ro "\$(cat "${WORK}/data-part")" "${MNT}" 2>/dev/null; then
     if [ -f "${MNT}/NetworkManager/secret_key" ]; then
         stat -c %a "${MNT}/NetworkManager" "${MNT}/NetworkManager/secret_key" > "${WORK}/seen-nm"
         cat "${MNT}/NetworkManager/secret_key" >> "${WORK}/seen-nm"
+    fi
+    if [ -f "${MNT}/systemd-rfkill/platform-3610000.usb-usb-0:3:1.0:bluetooth" ]; then
+        cat "${MNT}/systemd-rfkill/platform-3610000.usb-usb-0:3:1.0:bluetooth" > "${WORK}/seen-rfkill"
     fi
     umount "${MNT}"
 fi
@@ -762,13 +767,15 @@ fi
 
 # --- (i) the identity goes into the new volume --------------------------------
 used_board
-mount -t ext4 "${DATA}" "${MNT}" || die "cannot mount /data to write the NetworkManager key"
+mount -t ext4 "${DATA}" "${MNT}" || die "cannot mount /data to write the NetworkManager key and the radio switch file"
 mkdir -m 0700 "${MNT}/NetworkManager"
 echo "the NetworkManager key" > "${MNT}/NetworkManager/secret_key"
 chmod 0600 "${MNT}/NetworkManager/secret_key"
+mkdir -m 0755 "${MNT}/systemd-rfkill"
+echo 1 > "${MNT}/systemd-rfkill/platform-3610000.usb-usb-0:3:1.0:bluetooth"
 umount "${MNT}" || die "cannot unmount /data"
 arm_encryption
-rm -f "${WORK}/seen-uuid" "${WORK}/seen-nm" "${WORK}/creds-calls" "${WORK}/seen-stamp"
+rm -f "${WORK}/seen-uuid" "${WORK}/seen-nm" "${WORK}/seen-rfkill" "${WORK}/creds-calls" "${WORK}/seen-stamp"
 boot "${CRYPT_OPEN}"
 why=""
 case "${OUT}" in
@@ -779,6 +786,8 @@ esac
     || why="${why:+$why, }the new volume did not hold the identity"
 [ "$(cat "${WORK}/seen-nm" 2>/dev/null)" = $'700\n600\nthe NetworkManager key' ] \
     || why="${why:+$why, }the new volume did not hold the NetworkManager key with the modes 700 and 600"
+[ "$(cat "${WORK}/seen-rfkill" 2>/dev/null)" = "1" ] \
+    || why="${why:+$why, }the new volume did not hold the radio switch file"
 carried=$(unseal_fake /config/backup/identity.cred 2>/dev/null | tar -xOf - etc/wendyos/device-uuid 2>/dev/null)
 [ "${carried}" = "0b9e8a52-old-installation" ] || why="${why:+$why, }the sealed copy did not survive the rollback"
 grep -q -- "^encrypt --with-key=tpm2 --tpm2-pcrs=7 --name=wendyos-identity .* /config/backup/identity.cred.new\$" \

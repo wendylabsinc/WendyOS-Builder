@@ -1,0 +1,29 @@
+[Unit]
+Description=Bind mount /var/lib/systemd/rfkill (radio switch state) from data partition
+Documentation=man:systemd.mount(5)
+
+# systemd-rfkill keeps one file for each radio in this folder: blocked or not.
+# On the root partition each A/B slot has its own copy, so a block is forgotten
+# at an update. On /data the folder is the same for both slots.
+RequiresMountsFor=/data
+After=data.mount
+After=wendyos-data-resize.service
+
+# No Before= line is needed. systemd makes systemd-rfkill.service
+# (StateDirectory=) and systemd-rfkill.socket (RequiresMountsFor=) require the
+# mount of this folder, and orders them after it. So when /data fails to mount
+# they do not run, and the radios stay as the kernel starts them. That is
+# accepted: nothing waits for them, and NetworkManager sets the Wi-Fi switch
+# from its own state.
+DefaultDependencies=no
+
+[Mount]
+# The conversion of /data to an encrypted volume carries this folder by its
+# name: PRESERVE_ITEMS in wendyos-data.sh holds the same name.
+What=/data/systemd-rfkill
+Where=/var/lib/systemd/rfkill
+Type=none
+Options=bind,nosuid,nodev,noexec
+
+[Install]
+WantedBy=local-fs.target
