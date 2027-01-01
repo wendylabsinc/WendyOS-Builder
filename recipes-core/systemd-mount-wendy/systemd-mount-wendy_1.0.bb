@@ -4,7 +4,8 @@ partition instead of the small A/B rootfs: /var/lib/wendy for persistent app vol
 (created under /var/lib/wendy/volumes by the agent), /var/lib/bluetooth for BlueZ \
 pairing state, which the device would otherwise forget on every update, \
 /var/lib/NetworkManager for NetworkManager's state, such as its key and the DHCP leases, \
-and /var/lib/systemd/rfkill for the radio switch state."
+/var/lib/systemd/rfkill for the radio switch state, and on Jetson boards \
+/var/lib/nvpmodel for the power mode."
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
@@ -20,6 +21,14 @@ SRC_URI = " \
     file://wendyos-bluetooth-state.service \
     file://bluetooth-persist-state.conf \
     "
+
+# The bind of the power mode folder of nvpmodel, NVIDIA's program for it. The
+# :tegra parts below belong to it. The other boards have no nvpmodel.
+SRC_URI:append:tegra = " file://var-lib-nvpmodel.mount"
+
+# The Jetson power mode bind is in Jetson builds only, so the package differs by machine.
+PACKAGE_ARCH = "${MACHINE_ARCH}"
+
 S = "${UNPACKDIR}"
 
 SYSTEMD_SERVICE:${PN} = " \
@@ -29,6 +38,7 @@ SYSTEMD_SERVICE:${PN} = " \
     var-lib-systemd-rfkill.mount \
     wendyos-bluetooth-state.service \
     "
+SYSTEMD_SERVICE:${PN}:append:tegra = " var-lib-nvpmodel.mount"
 SYSTEMD_AUTO_ENABLE = "enable"
 
 do_install() {
@@ -57,6 +67,13 @@ do_install() {
     install -d -m 0755 ${D}${localstatedir}/lib/systemd/rfkill
 }
 
+do_install:append:tegra() {
+    install -m 0644 ${UNPACKDIR}/var-lib-nvpmodel.mount ${D}${systemd_system_unitdir}/var-lib-nvpmodel.mount
+
+    # The mount point. No package ships it.
+    install -d -m 0755 ${D}${localstatedir}/lib/nvpmodel
+}
+
 FILES:${PN} += " \
     ${systemd_system_unitdir}/var-lib-wendy.mount \
     ${systemd_system_unitdir}/var-lib-bluetooth.mount \
@@ -67,6 +84,10 @@ FILES:${PN} += " \
     ${localstatedir}/lib/wendy \
     ${localstatedir}/lib/bluetooth \
     ${localstatedir}/lib/systemd/rfkill \
+    "
+FILES:${PN}:append:tegra = " \
+    ${systemd_system_unitdir}/var-lib-nvpmodel.mount \
+    ${localstatedir}/lib/nvpmodel \
     "
 
 RDEPENDS:${PN} = "systemd"

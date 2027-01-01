@@ -1,0 +1,28 @@
+[Unit]
+Description=Bind mount /var/lib/nvpmodel (Jetson power mode) from data partition
+Documentation=man:systemd.mount(5)
+
+# nvpmodel keeps the chosen power mode in this folder and sets it again at
+# every boot. On the root partition each A/B slot has its own copy, so a mode
+# chosen through the agent is lost at an update. On /data the folder is the
+# same for both slots.
+RequiresMountsFor=/data
+After=data.mount
+After=wendyos-data-resize.service
+
+# Ordered before nvpmodel and not required by it. When /data fails to mount,
+# nvpmodel still runs, on the folder of the root partition. Do not add
+# RequiresMountsFor= or Requires= for this mount to nvpmodel.service.
+Before=nvpmodel.service
+DefaultDependencies=no
+
+[Mount]
+# The conversion of /data to an encrypted volume carries this folder by its
+# name: PRESERVE_ITEMS in wendyos-data.sh holds the same name.
+What=/data/nvpmodel
+Where=/var/lib/nvpmodel
+Type=none
+Options=bind,nosuid,nodev,noexec
+
+[Install]
+WantedBy=local-fs.target
