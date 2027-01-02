@@ -52,7 +52,8 @@
 #   (i) the conversion gets as far as the new volume: the identity is written
 #       inside it, and only a sealed copy waits on /config for a rollback.
 #       NetworkManager's state folder goes with it, with its modes kept, and so
-#       do the radio switch file and the power mode file.
+#       do the radio switch file and the power mode file. The sound settings
+#       go with them, and a plain copy of them waits on /config.
 #   (j) the identity cannot be sealed, or (k) the sealed copy does not unseal:
 #       the conversion stops before the wipe and /data keeps the identity.
 #   (l) the identity cannot be written into the new volume: the conversion
@@ -68,6 +69,7 @@
 #   (r) a sealed identity and the same uuid on /data: /data, the newer, is
 #       sealed in its place and carried.
 #   (s) unlocking a finished volume removes a sealed copy left on /config.
+#   (s2) ... and so is a plain copy left on /config.
 #   (t) an identity larger than a credential holds: refused before the wipe.
 #   (t2) many small files below etc-overlay/etc, which fit in a credential only
 #       without tar's extra header for every member: carried, not refused.
@@ -86,6 +88,18 @@
 #       than 0,0, a block device, a FIFO or a hard link, or holding a 0,0
 #       character device or a symbolic link outside it: the conversion stops
 #       before the wipe and keeps it.
+#   (aa) an attempt died during its wipe and left a plain copy of the sound
+#       settings on /config: the copy reaches the new volume, not what /data
+#       holds.
+#   (ab) a conversion gave up after its wipe, so /data is a whole, empty ext4,
+#       and a plain copy is on /config: the copy reaches the new volume.
+#   (ac) a plain copy holding a path outside the list, a symbolic link or a
+#       setuid file: not carried, and the conversion finishes and carries the
+#       identity.
+#   (ad) sound settings on /data larger than PRESERVE_PLAIN_MAX, or with a
+#       symbolic link among them: not carried, and the conversion finishes.
+#   (ae) the plain copy cannot be written to /config: the conversion finishes
+#       and the new volume still holds the sound settings.
 #
 # Not covered: the real LUKS container, the TPM enrolment and the TPM seal
 # (they need a TPM; the conversion cases stop at luksFormat or stand a plain
@@ -283,9 +297,10 @@ make_creds "${CRYPT}"
 # Crypt tools that let the conversion past luksFormat. The "container" is the
 # partition itself: open links /dev/mapper/NAME to it, close removes the link.
 # The enrolment then fails, after copying out the uuid, the NetworkManager key
-# (with the modes of its folder and file), the radio switch file and the power
-# mode file the conversion wrote into the new volume, because the rollback that
-# follows erases the volume.
+# (with the modes of its folder and file), the radio switch file, the power
+# mode file and the sound settings (with the modes of their folder and file)
+# the conversion wrote into the new volume, because the rollback that follows
+# erases the volume.
 CRYPT_OPEN="${WORK}/crypt-open"
 mkdir -p "${CRYPT_OPEN}"
 cat > "${CRYPT_OPEN}/cryptsetup" <<'EOF'
@@ -312,6 +327,10 @@ if mount -t ext4 -o ro "\$(cat "${WORK}/data-part")" "${MNT}" 2>/dev/null; then
     fi
     if [ -f "${MNT}/var/lib/nvpmodel/status" ]; then
         cat "${MNT}/var/lib/nvpmodel/status" > "${WORK}/seen-nvpmodel"
+    fi
+    if [ -f "${MNT}/var/lib/alsa/asound.state" ]; then
+        stat -c %a "${MNT}/var/lib/alsa" "${MNT}/var/lib/alsa/asound.state" > "${WORK}/seen-alsa"
+        cat "${MNT}/var/lib/alsa/asound.state" >> "${WORK}/seen-alsa"
     fi
     umount "${MNT}"
 fi
@@ -770,7 +789,7 @@ fi
 
 # --- (i) the identity goes into the new volume --------------------------------
 used_board
-mount -t ext4 "${DATA}" "${MNT}" || die "cannot mount /data to write the NetworkManager key, the radio switch file and the power mode file"
+mount -t ext4 "${DATA}" "${MNT}" || die "cannot mount /data to write the NetworkManager key, the radio switch file, the power mode file and the sound settings"
 mkdir -p "${MNT}/var/lib/systemd"
 mkdir -m 0700 "${MNT}/var/lib/NetworkManager"
 echo "the NetworkManager key" > "${MNT}/var/lib/NetworkManager/secret_key"
@@ -779,9 +798,12 @@ mkdir -m 0755 "${MNT}/var/lib/systemd/rfkill"
 echo 1 > "${MNT}/var/lib/systemd/rfkill/platform-3610000.usb-usb-0:3:1.0:bluetooth"
 mkdir -m 0755 "${MNT}/var/lib/nvpmodel"
 echo "pmode:0002" > "${MNT}/var/lib/nvpmodel/status"
+mkdir -m 0750 "${MNT}/var/lib/alsa"
+echo "the sound settings" > "${MNT}/var/lib/alsa/asound.state"
+chmod 0640 "${MNT}/var/lib/alsa/asound.state"
 umount "${MNT}" || die "cannot unmount /data"
 arm_encryption
-rm -f "${WORK}/seen-uuid" "${WORK}/seen-nm" "${WORK}/seen-rfkill" "${WORK}/seen-nvpmodel" "${WORK}/creds-calls" "${WORK}/seen-stamp"
+rm -f "${WORK}/seen-uuid" "${WORK}/seen-nm" "${WORK}/seen-rfkill" "${WORK}/seen-nvpmodel" "${WORK}/seen-alsa" "${WORK}/creds-calls" "${WORK}/seen-stamp"
 boot "${CRYPT_OPEN}"
 why=""
 case "${OUT}" in
@@ -796,6 +818,11 @@ esac
     || why="${why:+$why, }the new volume did not hold the radio switch file"
 [ "$(cat "${WORK}/seen-nvpmodel" 2>/dev/null)" = "pmode:0002" ] \
     || why="${why:+$why, }the new volume did not hold the power mode file"
+[ "$(cat "${WORK}/seen-alsa" 2>/dev/null)" = $'750\n640\nthe sound settings' ] \
+    || why="${why:+$why, }the new volume did not hold the sound settings with the modes 750 and 640"
+[ "$(tar -xOf /config/backup/plain-items.tar var/lib/alsa/asound.state 2>/dev/null)" = "the sound settings" ] \
+    || why="${why:+$why, }no plain copy of the sound settings on /config"
+[ ! -e /run/wendyos-plain-items.tar ] || why="${why:+$why, }the archive of the sound settings was left in /run"
 carried=$(unseal_fake /config/backup/identity.cred 2>/dev/null | tar -xOf - etc/wendyos/device-uuid 2>/dev/null)
 [ "${carried}" = "0b9e8a52-old-installation" ] || why="${why:+$why, }the sealed copy did not survive the rollback"
 grep -q -- "^encrypt --with-key=tpm2 --tpm2-pcrs=7 --name=wendyos-identity .* /config/backup/identity.cred.new\$" \
@@ -1025,6 +1052,26 @@ if [ -z "${why}" ]; then
     ok "unlocking a finished volume: a sealed copy left on /config is removed"
 else
     bad "unlocking a finished volume: ${why}"
+    show_out
+fi
+
+# --- (s2) ... with a plain copy on /config ------------------------------------
+used_board
+arm_encryption
+dd if=/dev/zero of="${DATA}" bs=1M count=4 conv=notrunc status=none || die "cannot clear /data"
+printf 'LUKS\272\276\000\001' | dd of="${DATA}" conv=notrunc status=none || die "cannot write a LUKS signature"
+mkdir -p /config/backup
+echo "left by the conversion" > /config/backup/plain-items.tar
+boot "${CRYPT_DONE}"
+why=""
+[ "${RC}" -eq 0 ] || why="exit ${RC}"
+grep -qx 'result=encrypted' /config/data.status 2>/dev/null || why="${why:+$why, }data.status does not say encrypted"
+[ ! -e /config/backup/plain-items.tar ] || why="${why:+$why, }the plain copy survived the unlock"
+rm -f /dev/mapper/data
+if [ -z "${why}" ]; then
+    ok "unlocking a finished volume: a plain copy left on /config is removed"
+else
+    bad "unlocking a finished volume, plain copy on /config: ${why}"
     show_out
 fi
 
@@ -1275,6 +1322,159 @@ for kind in "character device 1,3" "block device" FIFO "hard link" \
     why=""
     refused_leftover "sealed copy with a ${kind}"
 done
+
+# --- (aa) to (ae) the sound settings, which are not secret ---------------------
+# put_sound CONTENT — the sound settings file with that content on /data.
+put_sound() {
+    mount -t ext4 "${DATA}" "${MNT}" || die "cannot mount /data to write the sound settings"
+    mkdir -p "${MNT}/var/lib/alsa"
+    echo "$1" > "${MNT}/var/lib/alsa/asound.state"
+    umount "${MNT}" || die "cannot unmount /data"
+}
+
+# plain_copy [EXTRA] — a plain copy on /config whose sound settings say "from
+# the copy". EXTRA names one more member, which the caller made below
+# ${WORK}/tree.
+plain_copy() {
+    mkdir -p "${WORK}/tree/var/lib/alsa" /config/backup
+    echo "from the copy" > "${WORK}/tree/var/lib/alsa/asound.state"
+    tar -C "${WORK}/tree" -cf /config/backup/plain-items.tar var/lib/alsa/asound.state "$@" \
+        || die "cannot make the plain copy"
+    rm -rf "${WORK}/tree"
+}
+
+# finished SOUND — one boot, then why, plus a reason when the conversion did
+# not finish, or the new volume does not hold the sound settings SOUND ("-":
+# nothing of the list, and nothing of a refused copy).
+finished() {
+    local sound
+    boot "${CRYPT_DONE}"
+    why=""
+    [ "${RC}" -eq 0 ] || why="exit ${RC}"
+    grep -qx 'result=encrypted' /config/data.status 2>/dev/null \
+        || why="${why:+$why, }data.status does not say encrypted"
+    [ ! -e /run/wendyos-plain-items.tar ] || why="${why:+$why, }the archive of the sound settings was left in /run"
+    if mount -t ext4 -o ro "${DATA}" "${MNT}" 2>/dev/null; then
+        sound=$(cat "${MNT}/var/lib/alsa/asound.state" 2>/dev/null)
+        if [ "$1" != - ]; then
+            [ "${sound}" = "$1" ] || why="${why:+$why, }the new volume holds the sound settings '${sound}', not '$1'"
+        elif [ -e "${MNT}/var/lib/alsa" ] || [ -e "${MNT}/extensions" ]; then
+            why="${why:+$why, }something of the refused data went into the new volume"
+        fi
+        umount "${MNT}"
+    else
+        why="${why:+$why, }/data does not mount"
+    fi
+}
+
+# carried_identity — adds a reason to why when the new volume has no identity.
+carried_identity() {
+    identity || why="${why:+$why, }the new volume does not hold the identity"
+}
+
+# said LINE — adds a reason to why when LINE is not in the output.
+said() {
+    case "${OUT}" in
+        *"$1"*) ;;
+        *) why="${why:+$why, }no '$1' line" ;;
+    esac
+}
+
+# verdict LABEL — ok when why is empty.
+verdict() {
+    if [ -z "${why}" ]; then
+        ok "$1"
+    else
+        bad "$1: ${why}"
+        show_out
+    fi
+}
+
+# --- (aa) an attempt died during its wipe --------------------------------------
+used_board
+put_sound "damaged"
+arm_encryption
+echo "left by an interrupted conversion" > /config/data.enroll.pending
+: > /config/data.wipe.started
+plain_copy
+finished "from the copy"
+verdict "attempt died during its wipe, plain copy on /config: the copy is carried"
+
+# --- (ab) a conversion gave up after its wipe ------------------------------------
+used_board
+mkfs.ext4 -q -F -L data "${DATA}" || die "cannot make an empty /data"
+arm_encryption
+plain_copy
+finished "from the copy"
+verdict "whole, empty /data, plain copy on /config: the copy is carried"
+
+# --- (ac) a plain copy that holds more than the list ----------------------------
+used_board
+arm_encryption
+mkdir -p "${WORK}/tree/extensions"
+echo "a kernel module" > "${WORK}/tree/extensions/evil.raw"
+plain_copy extensions/evil.raw
+finished -
+carried_identity
+said "so it is not carried across the wipe"
+verdict "plain copy with a path outside the list: not carried, the conversion finishes"
+
+used_board
+arm_encryption
+mkdir -p "${WORK}/tree/var/lib/alsa"
+ln -s / "${WORK}/tree/var/lib/alsa/root"
+plain_copy var/lib/alsa/root
+finished -
+carried_identity
+said "so it is not carried across the wipe"
+verdict "plain copy with a symbolic link: not carried, the conversion finishes"
+
+used_board
+arm_encryption
+mkdir -p "${WORK}/tree/var/lib/alsa"
+echo "a program" > "${WORK}/tree/var/lib/alsa/tool"
+chmod 4755 "${WORK}/tree/var/lib/alsa/tool"
+plain_copy var/lib/alsa/tool
+finished -
+carried_identity
+said "so it is not carried across the wipe"
+verdict "plain copy with a setuid file: not carried, the conversion finishes"
+
+# --- (ad) sound settings on /data that cannot be carried -------------------------
+used_board
+put_sound "the sound settings"
+mount -t ext4 "${DATA}" "${MNT}" || die "cannot mount /data"
+head -c 5000000 /dev/urandom > "${MNT}/var/lib/alsa/large"
+umount "${MNT}" || die "cannot unmount /data"
+arm_encryption
+finished -
+carried_identity
+said "more than the 4194304 allowed on /config"
+[ ! -e /config/backup/plain-items.tar ] || why="${why:+$why, }the archive was written to /config"
+verdict "sound settings larger than the limit: not carried, the conversion finishes"
+
+used_board
+put_sound "the sound settings"
+mount -t ext4 "${DATA}" "${MNT}" || die "cannot mount /data"
+ln -s / "${MNT}/var/lib/alsa/root"
+umount "${MNT}" || die "cannot unmount /data"
+arm_encryption
+finished -
+carried_identity
+said "something other than regular files and folders"
+[ ! -e /config/backup/plain-items.tar ] || why="${why:+$why, }the archive was written to /config"
+verdict "sound settings with a symbolic link: not carried, the conversion finishes"
+
+# --- (ae) the plain copy cannot be written to /config ----------------------------
+used_board
+put_sound "the sound settings"
+arm_encryption
+mkdir -p /config/backup/plain-items.tar.new
+finished "the sound settings"
+carried_identity
+said "could not write /config/backup/plain-items.tar"
+[ ! -e /config/backup/plain-items.tar ] || why="${why:+$why, }something was put in the place of the plain copy"
+verdict "plain copy cannot be written to /config: the sound settings still reach the new volume"
 
 echo
 echo "passed: ${pass}, failed: ${fail}"

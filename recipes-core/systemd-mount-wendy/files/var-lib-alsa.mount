@@ -31,10 +31,11 @@ Before=alsa-state.service
 DefaultDependencies=no
 
 [Mount]
-# The conversion of /data to an encrypted volume does not carry this folder:
-# PRESERVE_ITEMS in wendyos-data.sh has no entry for it. Do not add one: the
-# file has hundreds of kilobytes on a Jetson, and a conversion stops when the
-# archive of that list is larger than CRED_MAX.
+# The conversion of /data to an encrypted volume carries this folder by its
+# path below /data: PRESERVE_PLAIN_ITEMS in wendyos-data.sh, the list for data
+# that is not secret, holds the same path. Do not move it to PRESERVE_ITEMS: the
+# file has hundreds of kilobytes on a Jetson, and the sealed archive of that
+# list holds at most CRED_MAX.
 What=/data/var/lib/alsa
 Where=/var/lib/alsa
 Type=none

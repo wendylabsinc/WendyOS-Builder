@@ -86,6 +86,7 @@ RECORD_MNT=/run/wendyos-data-record
 RECORD_NAME=.encryption
 
 # What the conversion carries across the wipe, as paths RELATIVE to /data.
+# What is not secret has a list of its own, PRESERVE_PLAIN_ITEMS below.
 # A conversion destroys everything on /data. The list keeps what makes the
 # device itself: the uuid and the name the fleet knows it by, the owner's saved
 # network connections, and the agent's cloud enrollment (device private key,
@@ -131,6 +132,22 @@ var/lib/NetworkManager \
 var/lib/systemd/rfkill \
 var/lib/nvpmodel"
 
+# What the conversion carries besides PRESERVE_ITEMS, also as paths RELATIVE to
+# /data: data that is worth keeping and is not secret.
+#
+# NOTHING SECRET GOES INTO THIS LIST. Its archive lies on /config and anyone
+# holding the disk can read it. A secret goes into PRESERVE_ITEMS, which is
+# sealed. No entry may be at or below etc-overlay/etc: see carry_plain.
+#
+# An entry must equal the path below /data in What= of its mount unit. On a
+# board without the folder its entry names nothing: the script packs only what
+# is there.
+#
+# These items take no room from CRED_MAX, and a failure to carry them never
+# stops a conversion: it is announced and the conversion goes on without them.
+PRESERVE_PLAIN_ITEMS="\
+var/lib/alsa"
+
 # ONE ARCHIVE, not a mirrored copy of the tree, because /config is FAT32 and
 # FAT can hold neither of the two things that matter here. Measured on a Thor:
 #
@@ -144,16 +161,22 @@ var/lib/nvpmodel"
 # fs/fat/namei_vfat.c), and plenty of network names contain one.
 #
 # Inside a tar both are just bytes. The only name FAT ever sees is one we
-# choose. The directory around the archive stays, so a second file can join it
-# later without moving anything.
+# choose. The directory around the archive also holds the archive of
+# PRESERVE_PLAIN_ITEMS.
 #
-# The plain archive exists only in /run. /config holds it as a systemd-creds
-# credential; its path and name are shared with setup-etc-binds.sh.
+# Unsealed, the identity archive exists only in /run. /config holds it as a
+# systemd-creds credential; its path and name are shared with
+# setup-etc-binds.sh.
 PRESERVE_DIR="${CONFIG_DIR}/backup"
 PRESERVE_CRED="${PRESERVE_DIR}/identity.cred"
 PRESERVE_CRED_NAME=wendyos-identity
 PRESERVE_TAR=/run/wendyos-identity.tar
 PRESERVE_MNT=/run/wendyos-data-preserve
+
+# The archive of PRESERVE_PLAIN_ITEMS: on /config, and in RAM. The path on
+# /config is shared with setup-etc-binds.sh.
+PRESERVE_PLAIN_FILE="${PRESERVE_DIR}/plain-items.tar"
+PRESERVE_PLAIN_TAR=/run/wendyos-plain-items.tar
 
 # The agent's build-delivery upload sessions: short-lived, not identity, and
 # able to outgrow what a credential holds.
@@ -161,6 +184,11 @@ PRESERVE_SKIP=etc/wendy-agent/build-delivery
 
 # systemd-creds' CREDENTIAL_SIZE_MAX: the most plaintext one credential holds.
 CRED_MAX=1048576
+
+# The largest archive of PRESERVE_PLAIN_ITEMS, in bytes. A plain archive that
+# fills /config would make the write of WIPE_STAMP fail, and that aborts the
+# conversion.
+PRESERVE_PLAIN_MAX=4194304
 
 # Trailing slack (~4 MiB) tolerated as "fills the disk", the same predicate the
 # two grow programs this one absorbed used.
@@ -528,8 +556,8 @@ disarm_encryption() {
 # may be destroyed. Absent = never destroy. A torn, unreadable or unmounted
 # marker therefore reads as absent, which is the safe side.
 #
-# "Nothing" includes the carried identity: its sealed copy on /config is
-# removed only once a boot has unlocked the finished volume.
+# "Nothing" includes the carried identity and the plain items: their copies on
+# /config are removed only once a boot has unlocked the finished volume.
 #
 # It is also what keeps data.mount skipped for the whole conversion (C38, via
 # the data.mount.d drop-in), so a marker left behind on a device that is NOT
@@ -1237,8 +1265,8 @@ esac
 
 # --- reading the device --------------------------------------------------
 # Taken before anything clears the marker: a conversion that died during its
-# wipe left /data damaged, so preserve_identity must not trust it over a sealed
-# copy.
+# wipe left /data damaged, so preserve_identity and preserve_plain must not
+# trust it over a copy on /config.
 wiped=0
 if marker_present && [ -e "$WIPE_STAMP" ]; then
     wiped=1
@@ -1354,9 +1382,10 @@ if [ "$fs_type" = "crypto_LUKS" ]; then
             mkfs.ext4 -q -L data "$MAPPER" \
                 || finish unlock_failed 1 "$MAPPER has no filesystem and mkfs.ext4 failed"
         elif [ "$fs_rc" -eq 0 ] && [ -n "$fs_type" ]; then
-            # A finished volume holds the identity its conversion carried, so a
-            # sealed copy still on /config is a leftover or a replay.
-            rm -f "$PRESERVE_CRED" 2>/dev/null || true
+            # A finished volume holds the identity and the plain items its
+            # conversion carried, so a copy still on /config is a leftover or a
+            # replay.
+            rm -f "$PRESERVE_CRED" "$PRESERVE_PLAIN_FILE" 2>/dev/null || true
         fi
         finish encrypted 0 "/data is encrypted and unlocked on $MAPPER"
     fi
@@ -1524,7 +1553,7 @@ helper=$(find_cryptsetup_helper)
 abort() {
     _result=$1
     shift
-    rm -f "$BK" "$PRESERVE_TAR" 2>/dev/null || true
+    rm -f "$BK" "$PRESERVE_TAR" "$PRESERVE_PLAIN_TAR" 2>/dev/null || true
     clear_marker
     # The reason reaches the journal BEFORE prepare_filesystem, never after.
     # prepare_filesystem can end the program itself through `finish
@@ -1554,7 +1583,7 @@ abort_container() {
     # Held in a variable because it is now emitted twice, and the two copies
     # must not drift apart.
     _msg="$* -- rolled back to a plain /data, retrying on the next boot"
-    rm -f "$BK" "$PRESERVE_TAR" 2>/dev/null || true
+    rm -f "$BK" "$PRESERVE_TAR" "$PRESERVE_PLAIN_TAR" 2>/dev/null || true
     # The marker is cleared ONLY when the container is really gone. If the
     # rollback erase fails the container survives, and it is a container with a
     # usable keyslot and an empty ext4 inside -- past the TPM-seal door it even
@@ -1816,6 +1845,135 @@ carry_identity() {
     return "$_rc"
 }
 
+# --- carrying what is not secret across the wipe --------------------------
+# Get the archive of $PRESERVE_PLAIN_ITEMS into $PRESERVE_PLAIN_TAR, for
+# carry_plain to write into the new volume, and a copy of it onto /config. The
+# copy is for the next attempt after a power cut, and for restore_plain in
+# setup-etc-binds.sh after a conversion that gave up.
+#
+# NEVER STOPS THE CONVERSION. So nothing in here may call abort,
+# abort_container or finish, and not probe_data either, which calls finish.
+preserve_plain() {
+    probe_fs "$DATA"
+    announce "plain items: $DATA holds ${fs_type:-no filesystem at all}, and an earlier attempt died during its wipe (1 = yes): $wiped"
+
+    # $# is the number of listed items found on a whole /data. At 0, a copy
+    # that an earlier attempt left on /config is taken, and _why says why.
+    _why=""
+    set --
+    if [ "$wiped" -eq 1 ]; then
+        _why="an earlier attempt died during its wipe"
+    elif [ "$fs_type" != "ext4" ]; then
+        _why="$DATA holds ${fs_type:-no filesystem at all}"
+    else
+        # Read-only and noload, as in preserve_identity.
+        mkdir -p "$PRESERVE_MNT" 2>/dev/null
+        if mount -t ext4 -o ro,noload "$DATA" "$PRESERVE_MNT" 2>/dev/null; then
+            for _item in $PRESERVE_PLAIN_ITEMS; do
+                [ -e "${PRESERVE_MNT}/${_item}" ] || continue
+                set -- "$@" "$_item"
+            done
+
+            if [ "$#" -eq 0 ]; then
+                _why="$DATA holds none of $PRESERVE_PLAIN_ITEMS"
+            elif ! tar -C "$PRESERVE_MNT" -cf "$PRESERVE_PLAIN_TAR" "$@"; then
+                _why="could not pack it into $PRESERVE_PLAIN_TAR"
+            fi
+
+            umount "$PRESERVE_MNT" 2>/dev/null \
+                || announce "WARN: could not unmount $PRESERVE_MNT, so the wipe may be refused because $DATA is in use"
+        else
+            _why="cannot mount $DATA read-only"
+        fi
+        rmdir "$PRESERVE_MNT" 2>/dev/null || true
+    fi
+
+    if [ "$#" -eq 0 ]; then
+        if [ ! -e "$PRESERVE_PLAIN_FILE" ] && [ ! -L "$PRESERVE_PLAIN_FILE" ]; then
+            announce "no plain items to carry across the wipe: $_why, and there is no $PRESERVE_PLAIN_FILE"
+        elif ! holds_only_plain "$PRESERVE_PLAIN_FILE"; then
+            announce "WARN: $PRESERVE_PLAIN_FILE is not an archive of at most $PRESERVE_PLAIN_MAX bytes with only files and folders of $PRESERVE_PLAIN_ITEMS, so it is not carried across the wipe"
+        elif ! cp "$PRESERVE_PLAIN_FILE" "$PRESERVE_PLAIN_TAR"; then
+            rm -f "$PRESERVE_PLAIN_TAR" 2>/dev/null || true
+            announce "WARN: could not copy $PRESERVE_PLAIN_FILE to $PRESERVE_PLAIN_TAR, so it is not carried across the wipe"
+        else
+            announce "carrying the plain items an earlier attempt left in $PRESERVE_PLAIN_FILE: $_why"
+        fi
+        return 0
+    fi
+
+    # The new archive gets the check of a left one too: carry_plain counts on
+    # an archive without links, and /data can hold one.
+    if [ -z "$_why" ]; then
+        _size=$(stat -c %s "$PRESERVE_PLAIN_TAR" 2>/dev/null) || _size=0
+        if [ "$_size" -gt "$PRESERVE_PLAIN_MAX" ]; then
+            _why="the archive has $_size bytes, more than the $PRESERVE_PLAIN_MAX allowed on $CONFIG_DIR"
+        elif ! holds_only_plain "$PRESERVE_PLAIN_TAR"; then
+            _why="the archive holds something other than regular files and folders"
+        fi
+    fi
+
+    if [ -n "$_why" ]; then
+        rm -f "$PRESERVE_PLAIN_TAR" 2>/dev/null || true
+        announce "WARN: $* on $DATA will be lost, not carried across the wipe: $_why"
+        return 0
+    fi
+
+    # Whatever has the temp name goes first: cp would write through a symbolic
+    # link and into a folder. Durable before the rename, as in seal_identity.
+    if mkdir -p "$PRESERVE_DIR" 2>/dev/null &&
+        rm -f "${PRESERVE_PLAIN_FILE}.new" &&
+        cp "$PRESERVE_PLAIN_TAR" "${PRESERVE_PLAIN_FILE}.new" &&
+        sync 2>/dev/null &&
+        mv -f "${PRESERVE_PLAIN_FILE}.new" "$PRESERVE_PLAIN_FILE" &&
+        sync 2>/dev/null; then
+        announce "carrying $* across the wipe, with a readable copy in $PRESERVE_PLAIN_FILE"
+    else
+        rm -f "${PRESERVE_PLAIN_FILE}.new" 2>/dev/null || true
+        announce "WARN: could not write $PRESERVE_PLAIN_FILE. Carrying $* across the wipe in RAM only, so a power cut or a rollback loses it"
+    fi
+}
+
+# 0 when the file $1 is an archive of at most $PRESERVE_PLAIN_MAX bytes whose
+# members are all regular files or directories at or under one of
+# $PRESERVE_PLAIN_ITEMS, none with a setuid, setgid or sticky bit. Anyone
+# holding the disk can write /config, so this is what limits what a file there
+# can put into the new volume. The members are read as in holds_only_identity.
+holds_only_plain() {
+    [ -f "$1" ] && [ ! -L "$1" ] || return 1
+    _size=$(stat -c %s "$1" 2>/dev/null) || return 1
+    [ "$_size" -le "$PRESERVE_PLAIN_MAX" ] || return 1
+    _names=$(tar -tf "$1" 2>/dev/null) || return 1
+    _list=$(tar --numeric-owner -tvf "$1" 2>/dev/null) || return 1
+    _allowed=$(printf '%s' "$PRESERVE_PLAIN_ITEMS" | tr -s ' ' '|')
+    printf '%s\n' "$_list" | grep -Evq '^[-d][-rwx]{9} ' && return 1
+    printf '%s\n' "$_names" | grep -Eq '(^|/)\.\.(/|$)' && return 1
+    printf '%s\n' "$_names" | grep -Evq "^(${_allowed})(/|\$)" && return 1
+    return 0
+}
+
+# Unpack $PRESERVE_PLAIN_TAR into the filesystem on $1, the new volume.
+#
+# This is the second tar run into that volume, and holds_only_identity warns of
+# one: tar writes a member below a link of the first run through that link. It
+# is safe here because the identity archive can hold links only below
+# etc-overlay/etc, and this archive holds no links and only paths of
+# $PRESERVE_PLAIN_ITEMS, none of them there. Never add -P.
+carry_plain() {
+    mkdir -p "$RECORD_MNT" 2>/dev/null || return 1
+    if ! mount -t ext4 "$1" "$RECORD_MNT" 2>/dev/null; then
+        rmdir "$RECORD_MNT" 2>/dev/null || true
+        return 1
+    fi
+
+    _rc=0
+    tar -C "$RECORD_MNT" -xpf "$PRESERVE_PLAIN_TAR" || _rc=1
+    sync 2>/dev/null || _rc=1
+    umount "$RECORD_MNT" 2>/dev/null || _rc=1
+    rmdir "$RECORD_MNT" 2>/dev/null || true
+    return "$_rc"
+}
+
 announce "converting /data to LUKS2 (this device was armed through $CONF)"
 
 # 0) A reflash leaves the previous installation's ext4 larger than the
@@ -1851,7 +2009,11 @@ write_marker \
 #      using rather than one that has been resized under it. This is the ONLY
 #      caller, and it is on the conversion path alone -- a plain boot returns
 #      through prepare_plain() long before here.
+#
+#      The plain items come second, so their copy on /config is written only
+#      once the sealed one is there.
 preserve_identity
+preserve_plain
 
 # 2) Grow first (C6). On a re-flashed device the region past the old layout
 #    still holds the PREVIOUS installation's /data, so wiping only the pre-grow
@@ -1960,6 +2122,16 @@ if [ -f "$PRESERVE_TAR" ]; then
     rm -f "$PRESERVE_TAR" 2>/dev/null || true
 fi
 
+# The plain items, which never stop the conversion.
+if [ -f "$PRESERVE_PLAIN_TAR" ]; then
+    if carry_plain "/dev/mapper/$INIT_MAP"; then
+        announce "wrote the plain items into the new volume"
+    else
+        announce "WARN: could not write the plain items into the new volume, going on without them"
+    fi
+    rm -f "$PRESERVE_PLAIN_TAR" 2>/dev/null || true
+fi
+
 cryptsetup close "$INIT_MAP" 2>/dev/null || true
 
 # 6) Seal a keyslot to the TPM. PCR binding per $PCR_ARG: a PCR list on x86
@@ -2033,8 +2205,9 @@ fi
 
 # 10) Clear the marker LAST, immediately before the reboot (C34), so a spurious
 #     retry can only ever erase a freshly formatted volume whose only content,
-#     the identity, is still sealed on /config. That copy stays until a boot
-#     has unlocked the finished volume (see the unlock path).
+#     the identity and the plain items, is still on /config (the plain items
+#     only if preserve_plain could write them there). Those copies stay until a
+#     boot has unlocked the finished volume (see the unlock path).
 clear_marker
 
 write_status encrypted "/data was converted to LUKS2 (TPM $POLICY, no recovery key yet, secure_erase=$erase_method), rebooting into the encrypted state"

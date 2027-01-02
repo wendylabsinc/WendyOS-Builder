@@ -2,10 +2,12 @@
 """Check what the boot-time restore takes from /config into /data.
 
 /config is a plain partition anyone holding the disk can write, and the restore
-unpacks as root. Only an identity sealed to this device's TPM may be unpacked;
-a plaintext archive an older image left is removed, never restored. Runs
-restore_identity and drop_legacy_archive, sourced from setup-etc-binds.sh,
-against fixture directories, with a stand-in for systemd-creds.
+unpacks as root. An identity is unpacked only if it is sealed to this device's
+TPM; a plaintext archive an older image left is removed, never restored. The
+archive of what is not secret is unpacked only into a plain /data, and only if
+it holds nothing but regular files and folders. Runs restore_identity,
+restore_plain and drop_legacy_archive, sourced from setup-etc-binds.sh, against
+fixture directories, with a stand-in for systemd-creds.
 """
 from pathlib import Path
 import base64
@@ -47,13 +49,19 @@ tail -n +2 "$1" | base64 -d > "$2"
 '''
 
 
-def archive(members):
+def archive(members, links=None):
+    """links: the name and the target of each symbolic link to add."""
     data = io.BytesIO()
     with tarfile.open(fileobj=data, mode='w') as tar:
         for name, content in members.items():
             info = tarfile.TarInfo(name)
             info.size = len(content)
             tar.addfile(info, io.BytesIO(content))
+        for name, target in (links or {}).items():
+            info = tarfile.TarInfo(name)
+            info.type = tarfile.SYMTYPE
+            info.linkname = target
+            tar.addfile(info)
     return data.getvalue()
 
 
@@ -70,6 +78,7 @@ class ConfigBackupRestoreTest(unittest.TestCase):
         self.data = root / 'data'
         self.cred = root / 'config/backup/identity.cred'
         self.legacy = root / 'config/backup/configuration.tar'
+        self.plain = root / 'config/backup/plain-items.tar'
         self.run = root / 'run'
         self.bin = root / 'bin'
         self.tpm = root / 'tpmrm0'
@@ -113,6 +122,9 @@ class ConfigBackupRestoreTest(unittest.TestCase):
 
     def drop_legacy(self):
         return self.run_script(f'drop_legacy_archive "{self.legacy}"')
+
+    def restore_plain(self):
+        return self.run_script(f'restore_plain "{self.data}" "{self.plain}"')
 
     def calls_made(self):
         return self.calls.read_text() if self.calls.exists() else ''
@@ -261,6 +273,87 @@ class ConfigBackupRestoreTest(unittest.TestCase):
         self.tpm.unlink()
         self.assertEqual(self.restore().returncode, 0)
         self.assertEqual(self.calls_made(), '', 'no credential, so no TPM wait and no unseal')
+
+    def test_plain_items_are_restored_into_a_plain_data(self):
+        self.plain.write_bytes(archive({'var/lib/alsa/asound.state': b'carried\n'}))
+        result = self.restore_plain()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.data / 'var/lib/alsa/asound.state').read_bytes(), b'carried\n')
+        self.assertFalse(self.plain.exists())
+        self.assertEqual(self.calls_made(), '', 'nothing here needs the TPM')
+
+    def test_plain_items_replace_a_file_that_data_holds(self):
+        # Such a file was made after the wipe, or a power cut cut it short.
+        alsa = self.data / 'var/lib/alsa'
+        alsa.mkdir(parents=True)
+        (alsa / 'asound.state').write_text('car')
+        self.plain.write_bytes(archive({'var/lib/alsa/asound.state': b'carried\n',
+                                        'var/lib/alsa/other': b'carried\n'}))
+        result = self.restore_plain()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((alsa / 'asound.state').read_text(), 'carried\n')
+        self.assertEqual((alsa / 'other').read_text(), 'carried\n')
+        self.assertFalse(self.plain.exists())
+
+    def test_plain_items_are_not_written_through_a_link_that_data_holds(self):
+        outside = self.run / 'outside'
+        outside.write_text('untouched\n')
+        alsa = self.data / 'var/lib/alsa'
+        alsa.mkdir(parents=True)
+        (alsa / 'asound.state').symlink_to(outside)
+        self.plain.write_bytes(archive({'var/lib/alsa/asound.state': b'carried\n'}))
+        result = self.restore_plain()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(outside.read_text(), 'untouched\n')
+        self.assertFalse((alsa / 'asound.state').is_symlink())
+        self.assertEqual((alsa / 'asound.state').read_text(), 'carried\n')
+
+    def test_plain_archive_with_a_forbidden_member_is_refused_and_removed(self):
+        good = {'var/lib/alsa/asound.state': b'carried\n'}
+        # name: (archive, what the restore must say)
+        cases = {'a symbolic link': (archive(good, links={'var/lib/alsa/root': '/'}),
+                                     'other than regular files and folders'),
+                 'a path with ..': (archive({**good, 'var/lib/../../../outside': b'x'}),
+                                    'a path with ..')}
+        for name, (content, said) in cases.items():
+            with self.subTest(name):
+                self.plain.write_bytes(content)
+                result = self.restore_plain()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(said, result.stderr)
+                self.assertEqual(list(self.data.iterdir()), [])
+                self.assertFalse(self.plain.exists(), 'it would be refused again at every boot')
+
+    def test_plain_archive_that_is_a_symlink_is_unlinked_not_followed(self):
+        target = self.run / 'target'
+        target.write_bytes(archive({'var/lib/alsa/asound.state': b'planted\n'}))
+        self.plain.symlink_to(target)
+        result = self.restore_plain()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(list(self.data.iterdir()), [])
+        self.assertFalse(self.plain.is_symlink())
+        self.assertTrue(target.exists())
+
+    def test_plain_archive_that_cannot_be_read_is_removed(self):
+        self.plain.write_bytes(b'not a tar archive' * 64)
+        result = self.restore_plain()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(list(self.data.iterdir()), [])
+        self.assertFalse(self.plain.exists(), 'it would be refused again at every boot')
+
+    def test_plain_items_are_never_restored_into_an_encrypted_data(self):
+        self.majmin = '253:0'
+        uuid = self.sys / '253:0/dm/uuid'
+        uuid.parent.mkdir(parents=True)
+        uuid.write_text('CRYPT-LUKS2-0123456789abcdef-data\n')
+        self.plain.write_bytes(archive({'var/lib/alsa/asound.state': b'carried\n'}))
+        result = self.restore_plain()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(self.data.iterdir()), [])
+        self.assertTrue(self.plain.exists(), 'the unlock removes it, not the restore')
+
+    def test_no_plain_archive_is_not_an_error(self):
+        self.assertEqual(self.restore_plain().returncode, 0)
 
     def test_legacy_plaintext_archive_is_shredded_not_restored(self):
         self.legacy.write_bytes(archive({'etc/wendyos/device-uuid': b'0b9e8a52\n'}))

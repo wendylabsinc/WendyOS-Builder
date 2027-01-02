@@ -19,6 +19,11 @@ BACKUP_DIR="${CONFIG_DIR}/backup"
 IDENTITY_CRED="${BACKUP_DIR}/identity.cred"
 IDENTITY_CRED_NAME="wendyos-identity"
 
+# What else a conversion carries and is not secret, in a plain archive. The
+# path is wendyos-data.sh's (PRESERVE_PLAIN_FILE). Paths inside the archive are
+# relative to /data and its list is that script's business.
+PLAIN_ITEMS_TAR="${BACKUP_DIR}/plain-items.tar"
+
 # The plaintext identity archive older images left here. Never restored:
 # nothing proves where it came from.
 LEGACY_TAR="${BACKUP_DIR}/configuration.tar"
@@ -216,6 +221,72 @@ restore_identity() {
     return 0
 }
 
+# Put back what is not secret and a conversion left on /config in a plain
+# archive. $1 the mounted /data, $2 the archive. Only into a plain /data: a file
+# on /config proves no origin, and an encrypted /data must take nothing from it
+# here.
+#
+# No list of allowed paths: the list stays in wendyos-data.sh alone, and a plain
+# /data can be written by anyone holding the disk anyway.
+#
+# A file that /data already holds is replaced. Do not add --skip-old-files: the
+# archive is what the device held before the wipe, and a file at the same path
+# was made after it, or is what a power cut left of an earlier run of this
+# function. Never add -P or --overwrite to the unpacking call: both write
+# outside the place tar was given.
+restore_plain() {
+    local data="$1" archive="$2" names list refused=""
+
+    if [ ! -e "$archive" ] && [ ! -L "$archive" ]
+    then
+        return 0
+    fi
+
+    if on_dm_crypt "$data"
+    then
+        log_info "Phase 0: /data is encrypted, so ${archive} is not restored. The next unlock of /data removes it"
+        return 0
+    fi
+
+    if [ -L "$archive" ] || [ ! -f "$archive" ]
+    then
+        refused="it is not a regular file"
+    elif ! names=$(tar -tf "$archive") || ! list=$(tar --numeric-owner -tvf "$archive")
+    then
+        refused="tar cannot read it"
+    elif printf '%s\n' "$list" | grep -Evq '^[-d]'
+    then
+        refused="it holds something other than regular files and folders"
+    elif printf '%s\n' "$names" | grep -Eq '(^|/)\.\.(/|$)'
+    then
+        refused="it holds a path with .."
+    fi
+
+    if [ -n "$refused" ]
+    then
+        # Removed, or every later boot would refuse it again.
+        log_error "Phase 0: ${archive} is not restored, ${refused}. Removing it"
+        rm -f "$archive" || log_error "Phase 0: failed to remove ${archive}"
+        return 1
+    fi
+
+    # -v so the journal names every file. The files reach the disk before their
+    # only other copy goes.
+    if ! tar -C "$data" -xpvf "$archive" || ! sync
+    then
+        log_error "Phase 0: failed to extract ${archive}, keeping it for the next boot"
+        return 1
+    fi
+
+    if rm -f "$archive"
+    then
+        log_info "Phase 0: restore complete, removed ${archive}"
+    else
+        log_error "Phase 0: failed to remove ${archive} after a complete restore"
+    fi
+    return 0
+}
+
 # Remove the plaintext archive an older image left: it holds the device key and
 # the Wi-Fi passwords in the clear. A symlink is unlinked, never followed.
 drop_legacy_archive() {
@@ -267,7 +338,9 @@ log_info "Setting up persistent /etc bind mounts from /data"
 # /config first, and writes them into the new volume itself. A conversion that
 # rolled back or was cut short leaves the sealed copy, and this puts it back.
 # Without it the device comes back with a new uuid and a new name, a stranger
-# to the fleet, no longer enrolled, and with no way onto the network.
+# to the fleet, no longer enrolled, and with no way onto the network. What is
+# not secret, such as the sound settings, waits in a plain archive beside the
+# sealed copy, and restore_plain puts it back.
 #
 # It has to run here, before Phase 1, and before the uuid and name generators
 # this unit is ordered Before=, so the files are under /data/etc before
@@ -295,8 +368,9 @@ then
     log_info "Phase 0: ${CONFIG_DIR} is not mounted, so there is nothing to restore from it"
 else
     # Not a reason to fail this unit: the uuid and name generators Require= it,
-    # and both functions have said what went wrong.
+    # and the functions have said what went wrong.
     restore_identity /data "${IDENTITY_CRED}" || true
+    restore_plain /data "${PLAIN_ITEMS_TAR}" || true
     drop_legacy_archive "${LEGACY_TAR}" || true
 fi
 

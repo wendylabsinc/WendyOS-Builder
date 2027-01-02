@@ -18,6 +18,12 @@ ConditionPathExists=/var/lib/alsa/asound.state
 ConditionFileNotEmpty=!/data/var/lib/alsa/asound.state
 RequiresMountsFor=/data
 After=data.mount
+
+# After a conversion of /data that gave up, wendyos-etc-binds.service puts the
+# carried asound.state back into /data. It must do so before this unit looks for
+# the file, or the file of the image would win. Ordered only, not required:
+# when that unit fails, the copy still runs.
+After=wendyos-etc-binds.service
 Before=var-lib-alsa.mount
 DefaultDependencies=no
 
