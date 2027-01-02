@@ -1,0 +1,38 @@
+[Unit]
+Description=Bind mount /var/lib/nerdctl (nerdctl container state) from data partition
+Documentation=man:systemd.mount(5)
+
+# nerdctl keeps in this folder, for each container it made: the name, the files
+# that the container mounts as /etc/resolv.conf, /etc/hostname and /etc/hosts,
+# and the log. It also keeps the data of the named volumes here. containerd
+# keeps the containers themselves on /data, the same for both A/B slots. On the
+# root partition each slot has its own copy of this folder, so after an update
+# a container is there without its files. On /data the folder is the same for
+# both slots.
+RequiresMountsFor=/data
+After=data.mount
+After=wendyos-data-resize.service
+
+# Ordered before containerd and not required by it, as var-lib-containerd.mount.
+# containerd starts nerdctl's log writer and its start hook with paths of this
+# folder. When /data fails to mount, containerd must still start. Do not add
+# RequiresMountsFor= or Requires= for this mount to containerd.service.
+Before=containerd.service
+DefaultDependencies=no
+
+[Mount]
+# The conversion of /data to an encrypted volume does not carry this folder:
+# PRESERVE_ITEMS in wendyos-data.sh has no entry for it. The containers are not
+# carried either, and a name file without its container blocks that name.
+What=/data/var/lib/nerdctl
+Where=/var/lib/nerdctl
+Type=none
+# No noexec: a named volume is a folder below this mount, and a container that
+# gets the volume could not run a program from it.
+Options=bind,nosuid,nodev
+# systemd makes the folder on /data with this mode. nerdctl makes its folder
+# with the same mode.
+DirectoryMode=0700
+
+[Install]
+WantedBy=local-fs.target
