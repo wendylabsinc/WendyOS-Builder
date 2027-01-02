@@ -5,8 +5,8 @@ partition instead of the small A/B rootfs: /var/lib/wendy for persistent app vol
 pairing state, which the device would otherwise forget on every update, \
 /var/lib/NetworkManager for NetworkManager's state, such as its key and the DHCP leases, \
 /var/lib/systemd/rfkill for the radio switch state, /var/lib/nerdctl for the state \
-and the named volumes of containers made with nerdctl, and on Jetson boards \
-/var/lib/nvpmodel for the power mode."
+and the named volumes of containers made with nerdctl, /var/lib/alsa for the sound \
+settings, and on Jetson boards /var/lib/nvpmodel for the power mode."
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
@@ -24,7 +24,9 @@ SRC_URI = " \
     file://var-lib-NetworkManager.mount \
     file://var-lib-systemd-rfkill.mount \
     file://var-lib-nerdctl.mount \
+    file://var-lib-alsa.mount \
     file://wendyos-bluetooth-state.service \
+    file://wendyos-alsa-setup.service \
     file://bluetooth-persist-state.conf \
     "
 
@@ -43,7 +45,9 @@ SYSTEMD_SERVICE:${PN} = " \
     var-lib-NetworkManager.mount \
     var-lib-systemd-rfkill.mount \
     var-lib-nerdctl.mount \
+    var-lib-alsa.mount \
     wendyos-bluetooth-state.service \
+    wendyos-alsa-setup.service \
     "
 SYSTEMD_SERVICE:${PN}:append:tegra = " var-lib-nvpmodel.mount"
 SYSTEMD_AUTO_ENABLE = "enable"
@@ -55,8 +59,11 @@ do_install() {
     install -m 0644 ${UNPACKDIR}/var-lib-NetworkManager.mount ${D}${systemd_system_unitdir}/var-lib-NetworkManager.mount
     install -m 0644 ${UNPACKDIR}/var-lib-systemd-rfkill.mount ${D}${systemd_system_unitdir}/var-lib-systemd-rfkill.mount
     install -m 0644 ${UNPACKDIR}/var-lib-nerdctl.mount ${D}${systemd_system_unitdir}/var-lib-nerdctl.mount
+    install -m 0644 ${UNPACKDIR}/var-lib-alsa.mount ${D}${systemd_system_unitdir}/var-lib-alsa.mount
     install -m 0644 ${UNPACKDIR}/wendyos-bluetooth-state.service \
         ${D}${systemd_system_unitdir}/wendyos-bluetooth-state.service
+    install -m 0644 ${UNPACKDIR}/wendyos-alsa-setup.service \
+        ${D}${systemd_system_unitdir}/wendyos-alsa-setup.service
 
     # Drop-in rather than a bbappend on bluez5: the ordering requirement comes
     # from this recipe's mount unit, so it belongs with it.
@@ -68,7 +75,8 @@ do_install() {
     # on a read-only root. bluetooth.service wants its state folder with mode 0700
     # (StateDirectoryMode=). The mount point /var/lib/NetworkManager comes with
     # NetworkManager's own package, and the build check check_mount_points stops a
-    # build without it. No package ships /var/lib/systemd/rfkill, and
+    # build without it. /var/lib/alsa comes with the package alsa-states in the
+    # same way. No package ships /var/lib/systemd/rfkill, and
     # systemd-rfkill.service wants it with mode 0755. No package ships
     # /var/lib/nerdctl either, and nerdctl makes it with mode 0700.
     install -d -m 0755 ${D}${localstatedir}/lib/wendy
@@ -90,7 +98,9 @@ FILES:${PN} += " \
     ${systemd_system_unitdir}/var-lib-NetworkManager.mount \
     ${systemd_system_unitdir}/var-lib-systemd-rfkill.mount \
     ${systemd_system_unitdir}/var-lib-nerdctl.mount \
+    ${systemd_system_unitdir}/var-lib-alsa.mount \
     ${systemd_system_unitdir}/wendyos-bluetooth-state.service \
+    ${systemd_system_unitdir}/wendyos-alsa-setup.service \
     ${systemd_system_unitdir}/bluetooth.service.d/persist-state.conf \
     ${localstatedir}/lib/wendy \
     ${localstatedir}/lib/bluetooth \
@@ -102,4 +112,5 @@ FILES:${PN}:append:tegra = " \
     ${localstatedir}/lib/nvpmodel \
     "
 
-RDEPENDS:${PN} = "systemd"
+# coreutils: the two units that prepare a bind call install, cp, sync and mv.
+RDEPENDS:${PN} = "systemd coreutils"

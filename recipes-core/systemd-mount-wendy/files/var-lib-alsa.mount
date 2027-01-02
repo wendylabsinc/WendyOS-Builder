@@ -1,0 +1,44 @@
+[Unit]
+Description=Bind mount /var/lib/alsa (sound settings) from data partition
+Documentation=man:systemd.mount(5)
+
+# alsactl keeps the values of all mixer controls of all sound cards in one
+# file of this folder, asound.state. It writes a new file beside it and renames
+# it, so the whole folder is bound. On the root partition each A/B slot has its
+# own copy, so a value set with amixer is lost at an update. On /data the
+# folder is the same for both slots.
+RequiresMountsFor=/data
+After=data.mount
+After=wendyos-data-resize.service
+
+# wendyos-alsa-setup.service copies the image's asound.state to /data when
+# /data holds none, and it must read that file before this mount covers it.
+# When the copy fails, this mount is not started and the sound service runs on
+# the folder of the root partition. So a failed copy cannot end in stored
+# settings without the start values. A copy that is skipped by its conditions
+# does not hold this mount back.
+After=wendyos-alsa-setup.service
+Requires=wendyos-alsa-setup.service
+
+# Ordered before the two services of alsactl and not required by them. Only
+# one of the two runs, by the file /etc/alsa/state-daemon.conf. The order also
+# holds at shutdown: the service stores the file before this mount is taken
+# away, so do not remove these lines. When /data fails to mount, the service
+# still runs, on the folder of the root partition. Do not add
+# RequiresMountsFor= or Requires= for this mount to either service.
+Before=alsa-restore.service
+Before=alsa-state.service
+DefaultDependencies=no
+
+[Mount]
+# The conversion of /data to an encrypted volume does not carry this folder:
+# PRESERVE_ITEMS in wendyos-data.sh has no entry for it. Do not add one: the
+# file has hundreds of kilobytes on a Jetson, and a conversion stops when the
+# archive of that list is larger than CRED_MAX.
+What=/data/var/lib/alsa
+Where=/var/lib/alsa
+Type=none
+Options=bind,nosuid,nodev,noexec
+
+[Install]
+WantedBy=local-fs.target

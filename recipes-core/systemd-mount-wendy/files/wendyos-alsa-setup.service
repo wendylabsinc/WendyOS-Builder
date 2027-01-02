@@ -1,0 +1,42 @@
+[Unit]
+Description=Copy the sound settings file of the image to the data partition
+Documentation=man:systemd.mount(5)
+
+# var-lib-alsa.mount hides the asound.state that the image ships in
+# /var/lib/alsa. An image can ship real start values for its board in that file,
+# and without this copy the sound service never sees them. The copy must run
+# before the mount, because the mount covers the source.
+#
+# ConditionPathIsMountPoint= is needed beside RequiresMountsFor=. A data.mount
+# that is skipped by its condition, as during a conversion of /data, counts as
+# started. Without this line the copy would then land on the root partition.
+#
+# ConditionFileNotEmpty= and not ConditionPathExists= for the file on /data: an
+# empty file holds no values, so the copy replaces it.
+ConditionPathIsMountPoint=/data
+ConditionPathExists=/var/lib/alsa/asound.state
+ConditionFileNotEmpty=!/data/var/lib/alsa/asound.state
+RequiresMountsFor=/data
+After=data.mount
+Before=var-lib-alsa.mount
+DefaultDependencies=no
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# A power cut must leave either no asound.state or the whole file. A file that
+# is cut short would stay for good, because this unit does not run when /data
+# holds a file with content. So the copy is made under another name and synced
+# before the rename, and the folder is synced after it. Do not replace these
+# lines by a tmpfiles.d "C" line: systemd-tmpfiles does not sync its copy.
+#
+# Do not name the copy asound.state.new: alsactl writes its own new file under
+# that name in the same folder.
+ExecStart=/usr/bin/install -d -m 0755 /data/var/lib/alsa
+ExecStart=/usr/bin/cp /var/lib/alsa/asound.state /data/var/lib/alsa/asound.state.tmp
+ExecStart=/usr/bin/sync /data/var/lib/alsa/asound.state.tmp
+ExecStart=/usr/bin/mv -f /data/var/lib/alsa/asound.state.tmp /data/var/lib/alsa/asound.state
+ExecStart=/usr/bin/sync /data/var/lib/alsa
+
+[Install]
+WantedBy=local-fs.target
